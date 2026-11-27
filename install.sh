@@ -1,49 +1,31 @@
 #!/usr/bin/env bash
-# Script cài đặt tự động Antigravity Launcher & Micro-Proxy
-set -e
+# System installer wrapper for Antigravity Hub (delegates core setup to setup.sh).
+set -euo pipefail
 
-SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TARGET_BIN_DIR="${HOME}/.local/bin"
 
-echo "=== Cài đặt Antigravity Launcher & Micro-Proxy ==="
+"${SCRIPT_DIR}/setup.sh"
 
-# 1. Kiểm tra môi trường yêu cầu
-command -v python3 >/dev/null 2>&1 || { echo "[ERROR] Cần cài đặt python3 trước."; exit 1; }
-command -v node >/dev/null 2>&1 || { echo "[ERROR] Cần cài đặt nodejs (v18+) trước."; exit 1; }
-
-# 2. Dừng proxy nếu đang chạy và cài đặt dependencies
-echo "[0/5] Dừng Micro-Proxy (nếu đang chạy) trước khi cập nhật..."
-PYTHONPATH="${SCRIPT_DIR}/launcher:${PYTHONPATH}" python3 "${SCRIPT_DIR}/launcher/main.py" --stop-proxy >/dev/null 2>&1 || true
-
-echo "[1/5] Cài đặt dependencies cho Micro-Proxy (Node.js)..."
-cd "${SCRIPT_DIR}/proxy"
-if [ -f "package.json" ]; then
-    npm install --silent --no-audit --no-fund || npm install
-fi
-cd "${SCRIPT_DIR}"
-
-echo "[2/5] Cài đặt phụ thuộc Python (PyQt6, requests, cryptography)..."
-pip install --break-system-packages -r "${SCRIPT_DIR}/requirements.txt" 2>/dev/null || pip install -r "${SCRIPT_DIR}/requirements.txt" 2>/dev/null || true
-
-# 3. Tạo thư mục cấu hình chuẩn
-echo "[3/5] Khởi tạo thư mục cấu hình ~/.config/antigravity-launcher..."
+echo ""
+echo "[CLI] Initializing configuration directories and launcher symlink..."
 mkdir -p "${HOME}/.config/antigravity-launcher"
 mkdir -p "${HOME}/.config/Antigravity-Profiles"
 mkdir -p "${TARGET_BIN_DIR}"
 
-# 4. Khởi tạo và cài đặt chứng chỉ Root CA
-echo "[4/5] Khởi tạo và cài đặt chứng chỉ Root CA vào hệ thống..."
-python3 "${SCRIPT_DIR}/launcher/main.py" --install-cert || true
-
-# 5. Tạo liên kết biểu tượng (Symlink) & Shortcut Desktop
-echo "[5/5] Tạo symlink và Shortcut Desktop..."
-chmod +x "${SCRIPT_DIR}/bin/antigravity-launcher" "${SCRIPT_DIR}/launch.sh"
+chmod +x "${SCRIPT_DIR}/bin/antigravity-launcher"
 ln -sf "${SCRIPT_DIR}/bin/antigravity-launcher" "${TARGET_BIN_DIR}/antigravity-launcher"
-python3 "${SCRIPT_DIR}/launcher/main.py" --create-shortcut || true
+echo "[OK] Installed CLI command: ${TARGET_BIN_DIR}/antigravity-launcher"
+
+case ":${PATH}:" in
+    *":${TARGET_BIN_DIR}:"*) ;;
+    *)
+        echo "[WARN] ${TARGET_BIN_DIR} is not in PATH. Add it to your shell profile to run 'antigravity-launcher' globally."
+        ;;
+esac
 
 echo ""
-echo "=== Cài đặt hoàn tất! ==="
-echo "Bạn có thể khởi chạy bằng:"
-echo "  1. Shortcut trên màn hình Desktop: 'Antigravity Launcher'"
-echo "  2. Lệnh terminal: antigravity-launcher"
-echo "  3. Hoặc chạy trực tiếp: ./launch.sh"
+echo "Available launch options:"
+echo "  1. Desktop application shortcut: Antigravity Launcher"
+echo "  2. Terminal command: antigravity-launcher"
+echo "  3. Local launcher script: ./launch.sh"

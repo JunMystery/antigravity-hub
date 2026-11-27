@@ -144,6 +144,19 @@ class TestDataPersistenceAndSetup(unittest.TestCase):
             self.assertEqual(final_data["profiles"], [])
             self.assertEqual(launcher_storage.load_accounts(), [])
 
+    def test_setup_scripts_english_and_structure(self):
+        for rel, required in (
+            ("setup.bat", ("cd /d \"%~dp0\"", "--no-pause", "call npm install", "--stop-proxy", "--install-cert", "--create-shortcut", "[1/5]", "[5/5]", "[OK]", "[ERROR]")),
+            ("setup.sh", ("set -euo pipefail", "SCRIPT_DIR", "python3 -m pip", "npm install", "--stop-proxy", "--install-cert", "--create-shortcut", "[1/5]", "[5/5]", "[OK]", "[ERROR]")),
+            ("install.sh", ("set -euo pipefail", "setup.sh", "antigravity-launcher", "[OK]")),
+        ):
+            path = os.path.join(ROOT_DIR, rel)
+            with open(path, "r", encoding="utf-8") as f:
+                content = f.read()
+            self.assertTrue(content.isascii(), f"{rel} should contain clean ASCII English text only")
+            for token in required:
+                self.assertIn(token, content, f"Missing expected token '{token}' in {rel}")
+
 
 if __name__ == "__main__":
     unittest.main()

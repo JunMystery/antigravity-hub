@@ -1,62 +1,126 @@
 @echo off
-setlocal enabledelayedexpansion
+setlocal
+cd /d "%~dp0"
 
-echo ============================================================
-echo   Antigravity Launcher ^& Micro-Proxy - Windows Setup
-echo ============================================================
-echo.
-
-where python >nul 2>nul
-if %errorlevel% neq 0 (
-    echo [ERROR] Khong tim thay Python! Vui long cai dat Python 3.8+ tu https://www.python.org/
-    echo        Luu y: Nho tich chon "Add python.exe to PATH" khi cai dat.
-    pause
-    exit /b 1
+set "NO_PAUSE=0"
+for %%A in (%*) do (
+    if /i "%%~A"=="--no-pause" set "NO_PAUSE=1"
 )
 
-where node >nul 2>nul
-if %errorlevel% neq 0 (
-    echo [ERROR] Khong tim thay Node.js! Vui long cai dat Node.js LTS tu https://nodejs.org/
-    pause
-    exit /b 1
-)
-
-echo [0/4] Dang dung Micro-Proxy (neu dang chay) truoc khi cap nhat...
+set "LOG_FILE=%TEMP%\antigravity_setup_%RANDOM%.log"
 set "PYTHONPATH=%~dp0launcher;%PYTHONPATH%"
-python launcher\main.py --stop-proxy >nul 2>nul
 
-echo [1/4] Dang cai dat cac thu vien Python (PyQt6, requests, cryptography)...
-python -m pip install --upgrade pip
-python -m pip install -r requirements.txt
-if %errorlevel% neq 0 (
-    echo [ERROR] Cai dat thu vien Python that bai.
-    pause
+echo ============================================================
+echo   Antigravity Hub - Windows Setup
+echo ============================================================
+echo.
+
+where python >nul 2>&1
+if errorlevel 1 (
+    echo [ERROR] Python 3.8+ was not found in PATH.
+    echo         Install Python from https://www.python.org/ and check "Add python.exe to PATH".
+    call :finish 1
     exit /b 1
 )
 
-echo.
-echo [2/4] Dang cai dat thu vien Node.js cho Micro-Proxy...
-cd proxy
-call npm install
-cd ..
-if %errorlevel% neq 0 (
-    echo [ERROR] Cai dat dependencies npm cho proxy that bai.
-    pause
+python -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 8) else 1)" >nul 2>&1
+if errorlevel 1 (
+    echo [ERROR] Python 3.8 or newer is required.
+    python --version 2>nul
+    call :finish 1
     exit /b 1
 )
 
+python -m pip --version >nul 2>&1
+if errorlevel 1 (
+    echo [ERROR] pip is not available for the active Python installation.
+    call :finish 1
+    exit /b 1
+)
+
+where node >nul 2>&1
+if errorlevel 1 (
+    echo [ERROR] Node.js 18+ was not found in PATH.
+    echo         Install Node.js LTS from https://nodejs.org/
+    call :finish 1
+    exit /b 1
+)
+
+node -e "const m=parseInt(process.versions.node.split('.')[0],10); process.exit(m>=18?0:1)" >nul 2>&1
+if errorlevel 1 (
+    echo [ERROR] Node.js 18 or newer is required.
+    node --version 2>nul
+    call :finish 1
+    exit /b 1
+)
+
+where npm >nul 2>&1
+if errorlevel 1 (
+    echo [ERROR] npm was not found in PATH.
+    call :finish 1
+    exit /b 1
+)
+
+echo [1/5] Stopping active Micro-Proxy...
+python launcher\main.py --stop-proxy >nul 2>&1
+echo [OK] Micro-Proxy stopped or not running.
+
 echo.
-echo [3/4] Dang khoi tao va cai dat chung chi Root CA vao he thong...
+echo [2/5] Installing Python dependencies...
+python -m pip install --disable-pip-version-check -r requirements.txt >"%LOG_FILE%" 2>&1
+if errorlevel 1 (
+    echo [ERROR] Failed to install Python dependencies. Log output:
+    type "%LOG_FILE%"
+    call :cleanup
+    call :finish 1
+    exit /b 1
+)
+call :cleanup
+echo [OK] Python dependencies installed.
+
+echo.
+echo [3/5] Installing Micro-Proxy Node.js dependencies...
+pushd proxy >nul
+call npm install --no-audit --no-fund --loglevel=error >"%LOG_FILE%" 2>&1
+set "NPM_RC=%errorlevel%"
+popd >nul
+if not "%NPM_RC%"=="0" (
+    echo [ERROR] Failed to install Node.js dependencies for proxy. Log output:
+    type "%LOG_FILE%"
+    call :cleanup
+    call :finish 1
+    exit /b 1
+)
+call :cleanup
+echo [OK] Micro-Proxy dependencies installed.
+
+echo.
+echo [4/5] Initializing and installing Root CA certificate...
 python launcher\main.py --install-cert
+if errorlevel 1 (
+    echo [WARN] System Root CA trust was skipped; bundled ca-bundle.crt fallback remains available.
+)
 
 echo.
-echo [4/4] Dang tao Shortcut tren Desktop...
+echo [5/5] Creating Desktop shortcut...
 python launcher\main.py --create-shortcut
+if errorlevel 1 (
+    echo [WARN] Could not create Desktop shortcut automatically.
+)
 
 echo.
 echo ============================================================
-echo   [OK] Cai dat hoan tat!
-echo   De khoi chay, hay nhap dup vao Shortcut Desktop hoac "launch.bat"
+echo   [OK] Setup completed successfully.
+echo   Launch via the Desktop shortcut or run "launch.bat".
 echo ============================================================
 echo.
-pause
+call :finish 0
+exit /b 0
+
+:cleanup
+if exist "%LOG_FILE%" del /f /q "%LOG_FILE%" >nul 2>&1
+exit /b 0
+
+:finish
+if "%NO_PAUSE%"=="0" pause
+exit /b %~1

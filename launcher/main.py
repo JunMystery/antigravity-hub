@@ -37,9 +37,9 @@ def main():
         from launcher_shortcut import create_desktop_shortcut
         ok = create_desktop_shortcut()
         if ok:
-            print("Đã tạo Desktop Shortcut thành công.")
+            print("[OK] Desktop shortcut created successfully.")
         else:
-            print("Tạo Desktop Shortcut thất bại.", file=sys.stderr)
+            print("[ERROR] Failed to create Desktop shortcut.", file=sys.stderr)
         return
 
     if getattr(args, "install_cert", False):

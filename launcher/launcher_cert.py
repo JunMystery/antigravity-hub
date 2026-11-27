@@ -54,7 +54,7 @@ def ensure_certificates() -> bool:
         )
         return res.returncode == 0 and os.path.exists(ca_crt)
     except Exception as e:
-        print(f"[ERROR] Không thể tự động sinh chứng chỉ qua Node.js: {e}", file=sys.stderr)
+        print(f"[ERROR] Failed to generate SSL certificates via Node.js: {e}", file=sys.stderr)
         return False
 
 
@@ -143,18 +143,18 @@ def install_root_ca() -> bool:
     ensure_combined_ca_bundle()
 
     if not os.path.exists(ROOT_CA):
-        print(f"[ERROR] Không tìm thấy chứng chỉ: {ROOT_CA}")
+        print(f"[ERROR] Root CA certificate not found: {ROOT_CA}")
         return False
 
     if is_root_ca_installed():
-        print("[OK] Chứng chỉ 'Antigravity Root CA' đã được cài đặt trong Trust Store của hệ thống.")
+        print("[OK] 'Antigravity Root CA' is already installed in the system trust store.")
         return True
 
-    print(f"Đang cài đặt chứng chỉ Root CA: {ROOT_CA}")
+    print(f"[INFO] Installing Root CA certificate: {ROOT_CA}")
 
     if sys.platform == "win32":
         try:
-            print("Vui lòng xác nhận 'Yes' trên hộp thoại bảo mật của Windows nếu xuất hiện...")
+            print("[INFO] Please confirm 'Yes' on the Windows security prompt if it appears...")
             res = subprocess.run(
                 ["certutil.exe", "-addstore", "-user", "Root", ROOT_CA],
                 capture_output=True,
@@ -162,16 +162,16 @@ def install_root_ca() -> bool:
                 timeout=15
             )
             if res.returncode == 0 or is_root_ca_installed():
-                print("[OK] Đã cài đặt thành công Antigravity Root CA vào Windows Certificate Store (CurrentUser\\Root)!")
+                print("[OK] Installed Antigravity Root CA into Windows Certificate Store (CurrentUser\\Root).")
                 return True
             else:
-                print(f"[WARN] certutil trả về mã: {res.returncode}. Chi tiết: {res.stdout.strip() or res.stderr.strip()}")
+                print(f"[WARN] certutil exited with code {res.returncode}: {res.stdout.strip() or res.stderr.strip()}")
                 return False
         except subprocess.TimeoutExpired:
-            print("[INFO] Quá thời gian chờ xác nhận hộp thoại Windows. Bundle chứng chỉ kết hợp (ca-bundle.crt) đã được tạo để đảm bảo Antigravity hoạt động.")
+            print("[INFO] Timed out waiting for Windows security confirmation. Combined bundle (ca-bundle.crt) is ready as a fallback.")
             return True
         except Exception as e:
-            print(f"[ERROR] Lỗi khi cài đặt chứng chỉ trên Windows: {e}")
+            print(f"[ERROR] Failed to install certificate on Windows: {e}")
             return False
     else:
         # Linux
@@ -189,7 +189,7 @@ def install_root_ca() -> bool:
                     text=True
                 )
                 if res.returncode == 0:
-                    print("[OK] Đã cài đặt Root CA vào thư viện NSS của người dùng (~/.pki/nssdb).")
+                    print("[OK] Installed Root CA into user NSS trust store (~/.pki/nssdb).")
                     installed_any = True
             except Exception:
                 pass
@@ -203,17 +203,17 @@ def install_root_ca() -> bool:
                     shutil.copy2(ROOT_CA, target)
                     subprocess.run(["update-ca-certificates"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                     installed_any = True
-                    print("[OK] Đã cài đặt Root CA vào /usr/local/share/ca-certificates.")
+                    print("[OK] Installed Root CA into /usr/local/share/ca-certificates.")
                 else:
                     cmd = f"sudo cp '{ROOT_CA}' '{target}' && sudo update-ca-certificates"
                     subprocess.run(cmd, shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                     if os.path.exists(target):
                         installed_any = True
-                        print("[OK] Đã cài đặt Root CA qua sudo update-ca-certificates.")
+                        print("[OK] Installed Root CA via sudo update-ca-certificates.")
             except Exception:
                 pass
 
         if not installed_any:
-            print("[INFO] Bundle kết hợp (ca-bundle.crt) đã được chuẩn bị sẵn sàng cho runtime ứng dụng.")
+            print("[INFO] Combined CA bundle (ca-bundle.crt) is ready for application runtime.")
 
         return True
