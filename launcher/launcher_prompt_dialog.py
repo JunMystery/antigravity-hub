@@ -138,7 +138,10 @@ def show_about_prompt(parent=None):
     try:
         from launcher import __version__
     except ImportError:
-        __version__ = "0.2.3"
+        try:
+            from __init__ import __version__
+        except ImportError:
+            __version__ = "0.2.4"
     q_parent = parent if isinstance(parent, QWidget) else None
     dlg = QMessageBox(q_parent)
     dlg.setWindowTitle(tr("dialog.about_title"))

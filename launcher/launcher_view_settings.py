@@ -277,8 +277,15 @@ class SettingsView(QWidget):
         ok = clear_log()
         if ok:
             self._set_status_msg(self.lbl_log_status, tr("settings.log_cleared"), True)
-            if hasattr(self.win, "view_dashboard") and hasattr(self.win.view_dashboard, "table_feed"):
-                self.win.view_dashboard.table_feed.setRowCount(0)
+            if hasattr(self.win, "view_dashboard"):
+                panel = getattr(self.win.view_dashboard, "activity_panel", None)
+                if panel:
+                    panel._last_log_sig = None
+                if hasattr(self.win.view_dashboard, "table_feed"):
+                    self.win.view_dashboard.table_feed.setRowCount(0)
+            if hasattr(self.win, "view_logs"):
+                self.win.view_logs._last_log_sig = None
+                self.win.view_logs.table.setRowCount(0)
         else:
             self._set_status_msg(self.lbl_log_status, tr("settings.log_clear_failed"), False)
 

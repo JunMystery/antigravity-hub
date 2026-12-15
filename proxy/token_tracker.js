@@ -1,6 +1,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
+const { getDb } = require("./db");
 
 function getConfigDir() {
   if (process.platform === "win32" && process.env.APPDATA) {
@@ -36,7 +37,31 @@ function extractUsageMetadata(text) {
   return { sent, received, cached, total };
 }
 
-function loadTokenMetrics(filePath) {
+function _resolveDbTarget(target) {
+  if (target && typeof target === "object" && target.DB_FILE) {
+    return getDb(target.DB_FILE, target.CONFIG_DIR || path.dirname(target.DB_FILE), {
+      accounts: target.ACCOUNTS_FILE,
+      profiles: target.PROFILES_FILE,
+      rotator_state: target.ROTATOR_STATE_FILE
+    });
+  }
+  if (typeof target === "string" && !target.endsWith(".json")) {
+    const dbPath = path.join(target, "antigravity.db");
+    return getDb(dbPath, target);
+  }
+  return null;
+}
+
+function loadTokenMetrics(targetOrPath) {
+  const dbInst = _resolveDbTarget(targetOrPath);
+  if (dbInst) {
+    try {
+      return dbInst.loadTokenMetrics();
+    } catch (_) {}
+  }
+  const filePath = typeof targetOrPath === "string"
+    ? (targetOrPath.endsWith(".json") ? targetOrPath : getTokenMetricsPath(targetOrPath))
+    : getTokenMetricsPath(targetOrPath?.CONFIG_DIR);
   try {
     if (fs.existsSync(filePath)) {
       const raw = fs.readFileSync(filePath, "utf8");
@@ -54,46 +79,25 @@ function loadTokenMetrics(filePath) {
   };
 }
 
-function recordTokens(metrics, customConfigDir = null) {
+function recordTokens(metrics, targetOrDir = null) {
   if (!metrics || typeof metrics !== "object") return;
-  const filePath = getTokenMetricsPath(customConfigDir);
-  const dir = path.dirname(filePath);
-
-  try {
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-    const data = loadTokenMetrics(filePath);
-
-    data.lifetime.sent = (data.lifetime.sent || 0) + (metrics.sent || 0);
-    data.lifetime.received = (data.lifetime.received || 0) + (metrics.received || 0);
-    data.lifetime.cached = (data.lifetime.cached || 0) + (metrics.cached || 0);
-    data.lifetime.total = (data.lifetime.total || 0) + (metrics.total || 0);
-    data.lifetime.requests = (data.lifetime.requests || 0) + 1;
-
-    const bucketKey = new Date().toISOString().slice(0, 13) + ":00:00Z";
-    const bucket = data.hourly[bucketKey] || { s: 0, r: 0, c: 0, t: 0, n: 0 };
-    bucket.s += metrics.sent || 0;
-    bucket.r += metrics.received || 0;
-    bucket.c += metrics.cached || 0;
-    bucket.t += metrics.total || 0;
-    bucket.n += 1;
-    data.hourly[bucketKey] = bucket;
-
-    // Prune buckets older than 31 days
-    const cutoffMs = Date.now() - 31 * 86400 * 1000;
-    for (const key of Object.keys(data.hourly)) {
-      try {
-        const t = new Date(key).getTime();
-        if (!isNaN(t) && t < cutoffMs) {
-          delete data.hourly[key];
-        }
-      } catch (_) {}
+  const dbInst = _resolveDbTarget(targetOrDir);
+  if (dbInst) {
+    try {
+      dbInst.recordTokens(metrics);
+      return;
+    } catch (err) {
+      console.error(`[TOKEN-TRACKER-ERR] Failed to record tokens in SQLite: ${err.message}`);
+      return;
     }
-
-    const tmpFile = `${filePath}.${process.pid}.tmp`;
-    fs.writeFileSync(tmpFile, JSON.stringify(data, null, 2), "utf8");
-    fs.renameSync(tmpFile, filePath);
+  }
+  const customDir = typeof targetOrDir === "object" ? targetOrDir?.CONFIG_DIR : targetOrDir;
+  const dir = customDir || getConfigDir();
+  const dbPath = path.join(dir, "antigravity.db");
+  try {
+    getDb(dbPath, dir).recordTokens(metrics);
   } catch (err) {
-    console.error(`[TOKEN-TRACKER-ERR] Không thể ghi token_metrics.json: ${err.message}`);
+    console.error(`[TOKEN-TRACKER-ERR] Failed to record tokens: ${err.message}`);
   }
 }
 

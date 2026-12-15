@@ -43,6 +43,13 @@ class AccountsView(QWidget):
 
         act_bar.addStretch(1)
 
+        self.btn_trigger_reset = QPushButton(tr("btn.trigger_reset"))
+        self.btn_trigger_reset.setObjectName("btn_trigger_reset")
+        self.btn_trigger_reset.setToolTip(tr("tooltip.trigger_reset"))
+        self.btn_trigger_reset.setFixedHeight(28)
+        self.btn_trigger_reset.clicked.connect(self.win.on_trigger_reset_countdown)
+        act_bar.addWidget(self.btn_trigger_reset)
+
         self.btn_auto = QPushButton()
         self.btn_auto.setFixedHeight(28)
         self.btn_auto.clicked.connect(self.win.on_toggle_auto_quota)
@@ -93,6 +100,7 @@ class AccountsView(QWidget):
         self.win.table_container = self.table_container
         self.win.btn_add = self.btn_add
         self.win.btn_del = self.btn_del
+        self.win.btn_trigger_reset = self.btn_trigger_reset
         self.win.btn_auto = self.btn_auto
         self.win.btn_refresh_all = self.btn_refresh_all
         self.win.lbl_info = self.lbl_info
@@ -119,6 +127,9 @@ class AccountsView(QWidget):
         """Cập nhật ngôn ngữ các nhãn trong view."""
         self.btn_add.setText(tr("btn.add").replace("_", "&"))
         self.btn_del.setText(tr("btn.delete").replace("_", "&"))
+        if getattr(self.win, "trigger_cooldown_remaining", 0) <= 0 and not getattr(self.win, "is_triggering_reset", False):
+            self.btn_trigger_reset.setText(tr("btn.trigger_reset"))
+        self.btn_trigger_reset.setToolTip(tr("tooltip.trigger_reset"))
         self.btn_refresh_all.setToolTip(tr("tooltip.refresh_all"))
         self.rr_info.setText(tr("opt.mode"))
         self.spin_lbl.setText(tr("opt.req_per_acc"))

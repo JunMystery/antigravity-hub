@@ -186,10 +186,21 @@ class ModelRuleEditorDialog(QDialog):
         if not full_targets:
             return
         self.model_selector.set_querying(True)
-        threading.Thread(
-            target=lambda: self.query_completed.emit(fetch_all_accounts_models(full_targets)),
-            daemon=True
-        ).start()
+        snapshot = [dict(t) for t in full_targets]
+
+        def worker():
+            try:
+                results = fetch_all_accounts_models(snapshot)
+            except Exception:
+                results = []
+            if not self._is_alive:
+                return
+            try:
+                self.query_completed.emit(results)
+            except RuntimeError:
+                pass
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def _on_query_finished(self, results: list):
         for entry in (results or []):

@@ -4,17 +4,17 @@ Module xây dựng và điều khiển khung giám sát trực tiếp (Live Moni
 """
 
 import os
+import html
 import json
 import time
 import urllib.parse
-import urllib.request
 from PyQt6.QtWidgets import (
     QGroupBox, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QFrame
 )
 from PyQt6.QtCore import Qt
 
 from launcher_storage import CONFIG_DIR, PROXY_PORT
-from launcher_proxy import is_proxy_running, stop_proxy, ensure_proxy_running
+from launcher_proxy import is_proxy_running, stop_proxy, ensure_proxy_running, send_proxy_control_action
 from launcher_i18n import tr
 from launcher_theme import get_palette
 
@@ -30,15 +30,7 @@ def send_proxy_cmd(win, cmd: str, params: dict = None):
             if v is not None and v != "":
                 query_params[k] = str(v)
 
-    try:
-        qs = urllib.parse.urlencode(query_params)
-        url = f"http://127.0.0.1:{PROXY_PORT}/_proxy_action?{qs}"
-        req = urllib.request.Request(url, method="GET")
-        with urllib.request.urlopen(req, timeout=0.25) as resp:
-            if resp.status == 200:
-                sent = True
-    except Exception:
-        sent = False
+    sent = send_proxy_control_action(urllib.parse.urlencode(query_params), port=PROXY_PORT, timeout=0.25)
 
     if not sent:
         try:
@@ -125,12 +117,16 @@ def update_monitor_ui(win):
 
         status = data.get("status", "standby")
         is_paused = bool(data.get("paused", False) or status == "paused")
-        account_name = data.get("account_name", data.get("account_email", "Chưa có"))
+        account_name = data.get("account_name") or data.get("account_email") or "--"
         current_req = data.get("current_req", 0)
         max_req = data.get("requests_per_account", 1)
         total_req = data.get("total_requests", 0)
         endpoint = data.get("endpoint", "")
         method = data.get("method", "")
+        safe_acc = html.escape(str(account_name))
+        safe_method = html.escape(str(method))
+        safe_ep = html.escape(str(endpoint))
+        safe_msg = html.escape(str(data.get("message", tr("monitor.forwarding"))))
 
         # Cập nhật nút Pause / Resume
         if is_paused:
@@ -145,14 +141,14 @@ def update_monitor_ui(win):
             win.mon_dot.setText("● ACTIVE")
             win.mon_dot.setStyleSheet(f"color: {p['green']}; font-weight: bold;")
             if endpoint:
-                ep_html = endpoint.replace("[SUBAGENT]", f"<span style='color:{p['accent_ide']};font-weight:bold;'>[SUBAGENT]</span>").replace("[CHAT]", f"<span style='color:{p['accent']};font-weight:bold;'>[CHAT]</span>")
-                win.mon_ep.setText(f"{method} {ep_html}")
+                ep_html = safe_ep.replace("[SUBAGENT]", f"<span style='color:{p['accent_ide']};font-weight:bold;'>[SUBAGENT]</span>").replace("[CHAT]", f"<span style='color:{p['accent']};font-weight:bold;'>[CHAT]</span>")
+                win.mon_ep.setText(f"{safe_method} {ep_html}")
             else:
                 win.mon_ep.setText(tr("monitor.forwarding"))
         elif status == "FAILOVER":
             win.mon_dot.setText("● FAILOVER")
             win.mon_dot.setStyleSheet(f"color: {p['peach']}; font-weight: bold;")
-            win.mon_ep.setText(data.get("message", tr("monitor.forwarding")))
+            win.mon_ep.setText(safe_msg)
         elif is_paused:
             win.mon_dot.setText("● PAUSED")
             win.mon_dot.setStyleSheet(f"color: {p['yellow']}; font-weight: bold;")
@@ -162,7 +158,7 @@ def update_monitor_ui(win):
             win.mon_dot.setStyleSheet(f"color: {p['accent']}; font-weight: bold;")
             win.mon_ep.setText(tr("monitor.listening_ready"))
 
-        win.mon_acc.setText(f"{tr('monitor.acc_label')}<b>{account_name}</b>")
+        win.mon_acc.setText(f"{tr('monitor.acc_label')}<b>{safe_acc}</b>")
         win.mon_req.setText(f"{tr('monitor.turn_label')}<b>{current_req}/{max_req}</b> req")
         win.mon_total.setText(f"{tr('monitor.total_label')}<b>{total_req}</b> req")
     except Exception:

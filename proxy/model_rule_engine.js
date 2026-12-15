@@ -210,6 +210,9 @@ function buildRequestContext(rotator, config, writeLiveStatus, sessionId = null,
 
   return {
     config, sessionId, isSubagent,
+    logId: allocation?.logId || null,
+    reqNum: allocation?.requestNumber ?? null,
+    modelName: allocation?.modelName || "",
     isAccountLocked: rulePool ? ruleLocked : Boolean(allocation?.isLocked),
     maxFailoverAttempts,
     modelRouted: allocation?.matchedRuleName || allocation?.matchedRule || "",

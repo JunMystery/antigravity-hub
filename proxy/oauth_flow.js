@@ -1,6 +1,7 @@
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
+const { getDb } = require("./db");
 
 const SCOPES = [
   "https://www.googleapis.com/auth/cloud-platform",
@@ -33,10 +34,17 @@ function buildGoogleAuthUrl(config, codeChallenge, state, redirectUri) {
   return `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
 }
 
+function _fetchTimeoutSignal(ms = 15000) {
+  return typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+    ? AbortSignal.timeout(ms)
+    : undefined;
+}
+
 async function exchangeAuthCode(code, codeVerifier, redirectUri, config) {
   const res = await fetch("https://oauth2.googleapis.com/token", {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    signal: _fetchTimeoutSignal(),
     body: new URLSearchParams({
       client_id: config.GOOGLE_CLIENT_ID,
       client_secret: config.GOOGLE_CLIENT_SECRET,
@@ -63,7 +71,8 @@ async function exchangeAuthCode(code, codeVerifier, redirectUri, config) {
 
 async function fetchUserInfo(accessToken) {
   const res = await fetch("https://www.googleapis.com/oauth2/v1/userinfo", {
-    headers: { Authorization: `Bearer ${accessToken}` }
+    headers: { Authorization: `Bearer ${accessToken}` },
+    signal: _fetchTimeoutSignal()
   });
   if (!res.ok) throw new Error(`Lấy userinfo thất bại: HTTP ${res.status}`);
   const data = await res.json();
@@ -79,6 +88,7 @@ async function fetchProjectId(accessToken) {
         "Content-Type": "application/json",
         "User-Agent": "antigravity/hub/2.24.0 linux/x64"
       },
+      signal: _fetchTimeoutSignal(),
       body: JSON.stringify({ metadata: { ideType: 9, platform: 3, pluginType: 2 } })
     });
     if (res.ok) {
@@ -105,7 +115,43 @@ function writeJsonAtomic(filePath, obj, mode = null) {
   fs.renameSync(tmpFile, filePath);
 }
 
-function saveAuthorizedAccount(accountData, { accountsFile, profilesFile, profilesBaseDir }) {
+function saveAuthorizedAccount(accountData, { accountsFile, profilesFile, profilesBaseDir, dbFile, configDir }) {
+  if (dbFile) {
+    const safeSlug = accountData.email.toLowerCase().replace(/[@.]/g, "_").replace(/[^a-z0-9_]/g, "");
+    const dataDir = path.join(profilesBaseDir, safeSlug);
+    fs.mkdirSync(dataDir, { recursive: true });
+    const db = getDb(dbFile, configDir || path.dirname(dbFile), {
+      accounts: accountsFile,
+      profiles: profilesFile
+    });
+    const existing = db.getAccounts().find((a) => (a.email || "").toLowerCase() === accountData.email.toLowerCase());
+    const accId = existing?.id || crypto.randomUUID();
+    const newAcc = {
+      id: accId,
+      email: accountData.email,
+      name: accountData.name || accountData.email,
+      accessToken: accountData.accessToken,
+      refreshToken: accountData.refreshToken,
+      expiresAt: new Date(accountData.expiresAt).toISOString(),
+      projectId: accountData.projectId || "aicode-consumers"
+    };
+    const profileObj = {
+      id: safeSlug,
+      name: accountData.email,
+      email: accountData.email,
+      data_dir: dataDir,
+      created_at: new Date().toISOString().replace("T", " ").slice(0, 16)
+    };
+    db.upsertAuthorizedAccount(newAcc, profileObj);
+    db.insertLog({
+      kind: "auth",
+      tag: "GENERAL",
+      action: "Save Token",
+      accountEmail: newAcc.email,
+      details: `Linked OAuth account ${newAcc.email}`
+    });
+    return newAcc;
+  }
   const accRaw = fs.existsSync(accountsFile) ? JSON.parse(fs.readFileSync(accountsFile, "utf8")) : { accounts: [] };
   const accounts = accRaw.accounts || [];
   const existing = accounts.find((a) => (a.email || "").toLowerCase() === accountData.email.toLowerCase());

@@ -30,12 +30,12 @@ if ! python3 -m pip --version >/dev/null 2>&1; then
 fi
 
 if ! command -v node >/dev/null 2>&1; then
-    echo "[ERROR] Node.js 18+ is required. Install Node.js LTS first."
+    echo "[ERROR] Node.js 22.5+ is required. Install Node.js LTS first."
     exit 1
 fi
 
-if ! node -e "const m=parseInt(process.versions.node.split('.')[0],10); process.exit(m>=18?0:1)" >/dev/null 2>&1; then
-    echo "[ERROR] Node.js 18 or newer is required (found: $(node --version 2>&1))."
+if ! node -e "const [maj,min]=process.versions.node.split('.').map(Number); process.exit((maj>22 || (maj===22 && min>=5))?0:1)" >/dev/null 2>&1; then
+    echo "[ERROR] Node.js 22.5 or newer is required for built-in node:sqlite (found: $(node --version 2>&1))."
     exit 1
 fi
 

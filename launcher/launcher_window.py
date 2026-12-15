@@ -6,6 +6,7 @@ Cửa sổ chính của Antigravity Profile Launcher (PyQt6).
 
 import os
 import sys
+import html
 import signal
 from PyQt6.QtWidgets import (
     QMainWindow, QApplication, QMessageBox, QWidget, QHBoxLayout, QStackedWidget
@@ -19,7 +20,8 @@ from launcher_storage import (
 )
 from launcher_i18n import tr, set_language
 from launcher_theme import (
-    apply_launcher_style, apply_theme_to_window, bind_system_theme_listener
+    apply_launcher_style, apply_theme_to_window, bind_system_theme_listener,
+    set_semantic_text
 )
 from launcher_treeview import (
     populate_treeview, get_selected_profile,
@@ -31,7 +33,8 @@ from launcher_proxy import (
     launch_profile, stop_all_launched_apps
 )
 from launcher_quota_runner import (
-    refresh_all_quota, auto_refresh_quota, stop_spinner_animation
+    refresh_all_quota, auto_refresh_quota, stop_spinner_animation,
+    trigger_all_reset_countdown
 )
 from launcher_oauth import start_google_oauth_flow
 from launcher_shortcut import create_desktop_shortcut
@@ -53,6 +56,7 @@ class LauncherWindow(QMainWindow):
         super().__init__()
         self.data = load_data()
         self.cooldown_remaining = 0
+        self.trigger_cooldown_remaining = 0
         self.auto_refresh_enabled = self.data.get("settings", {}).get("round_robin_enabled", True)
 
         set_language(self.data.get("settings", {}).get("language", "vi"))
@@ -176,6 +180,7 @@ class LauncherWindow(QMainWindow):
         update_row_quota_display(self, profile_id, q5_val, q5_text, q5_valid, qw_val, qw_text, qw_valid, q5_reset, qw_reset)
 
     def on_refresh_all_quota(self, widget=None): refresh_all_quota(self)
+    def on_trigger_reset_countdown(self, widget=None): trigger_all_reset_countdown(self)
     def on_auto_quota_tick(self):
         if self.auto_refresh_enabled: auto_refresh_quota(self)
 
@@ -198,6 +203,8 @@ class LauncherWindow(QMainWindow):
     def on_spin_changed(self, val):
         self.data.setdefault("settings", {})["requests_per_account"] = val
         save_data(self.data)
+        if is_proxy_running():
+            send_proxy_cmd(self, "reload")
         self._refresh_list()
 
     def on_manual_next_account(self):
@@ -218,8 +225,11 @@ class LauncherWindow(QMainWindow):
     def _on_monitor_tick(self):
         if self.isHidden() or self.isMinimized():
             return
-        if self.stack.currentWidget() is self.view_dashboard:
+        cur = self.stack.currentWidget()
+        if cur is self.view_dashboard:
             self.update_live_monitor()
+        elif cur is self.view_logs and hasattr(self.view_logs, "load_logs"):
+            self.view_logs.load_logs()
 
     def update_live_monitor(self):
         if hasattr(self, "view_dashboard"): self.view_dashboard.update_dashboard()
@@ -230,13 +240,15 @@ class LauncherWindow(QMainWindow):
         if not sel: return
         label = sel.get("email") or sel.get("name") or "Account"
         ans = QMessageBox.question(
-            self, tr("dialog.delete_title").format(label=label), tr("dialog.delete_warning"),
+            self, tr("dialog.delete_title", label=label), tr("dialog.delete_warning"),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No
         )
         if ans == QMessageBox.StandardButton.Yes:
             self.data = delete_account_completely(sel)
+            if is_proxy_running():
+                send_proxy_cmd(self, "reload")
             self._refresh_list()
-            self.lbl_info.setText(tr("dialog.deleted_msg").format(label=label))
+            set_semantic_text(self.lbl_info, html.escape(tr("msg.deleted_account", label=label)), "red", bold=True)
 
     def activate_window(self):
         restore_window_from_tray(self)
@@ -272,7 +284,7 @@ class LauncherWindow(QMainWindow):
         else:
             restore_btn()
             label = "Antigravity App (2.0)" if target == "app" else "Antigravity IDE"
-            QMessageBox.critical(self, tr("msg.launch_error_title"), tr("msg.launch_error_desc").format(target=label))
+            QMessageBox.critical(self, tr("msg.launch_error_title"), tr("msg.launch_error_desc", target=label))
 
     def closeEvent(self, event): handle_close_event(self, event)
     def exit_app(self): clean_exit(self)
@@ -296,17 +308,23 @@ def run_gui():
         win.showMaximized()
     else:
         win.show()
+    win._cleanup_done = False
+
+    def cleanup_once():
+        if not getattr(win, "_cleanup_done", False):
+            win._cleanup_done = True
+            stop_all_launched_apps()
+            stop_proxy()
+
     def handle_signal(sig, frame):
-        stop_all_launched_apps()
-        stop_proxy()
-        QApplication.quit()
+        QTimer.singleShot(0, app.quit)
+
     signal.signal(signal.SIGINT, handle_signal)
     signal.signal(signal.SIGTERM, handle_signal)
     try:
         ret = app.exec()
     finally:
-        stop_all_launched_apps()
-        stop_proxy()
+        cleanup_once()
     sys.exit(ret)
 
 if __name__ == "__main__":

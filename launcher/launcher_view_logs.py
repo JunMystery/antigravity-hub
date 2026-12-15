@@ -1,39 +1,31 @@
 # -*- coding: utf-8 -*-
 """
-View Nhật ký Hoạt động (LogsView) độc lập cho Antigravity Launcher.
-Gộp toàn bộ luồng request thành 1 bảng cấu trúc duy nhất 4 cột: Thời gian, Model, Tài khoản, Tokens.
+Activity Logs view (LogsView) for Antigravity Launcher.
+Displays up to 100 latest structured records from SQLite using OS regional date/time format.
 """
 
-import os
-import re
-from typing import List, Dict, Any
+from typing import List, Dict
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLineEdit, QPushButton,
     QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView,
     QMessageBox, QApplication
 )
-from PyQt6.QtCore import Qt, QUrl
-from PyQt6.QtGui import QColor, QDesktopServices
+from PyQt6.QtCore import Qt, QTimer
+from PyQt6.QtGui import QColor
 
 from launcher_i18n import tr
 from launcher_theme import get_palette
-from launcher_log_manager import get_log_path, clear_log, read_tail_lines
+from launcher_log_manager import (
+    clear_log, fetch_logs, get_logs_rev, get_system_locale,
+    format_log_timestamp, format_log_tokens,
+)
 from launcher_token_delegate import TokenInOutDelegate
 
 MAX_LOGS = 100
-_NOISE_KEYS = ("====", "Socket Pool", "MITM-INIT", "Da nap")
-_RE_TS = re.compile(r"\[(\d{2}:\d{2}:\d{2})\]")
-_RE_ACC = re.compile(r"\[ACC:\s*([^\]]+)\]")
-_RE_MODEL = re.compile(r"\[MODEL:\s*([^\]]+)\]")
-_RE_EP = re.compile(r"(GET|POST|PUT|DELETE)\s+([^\s?]+)", re.IGNORECASE)
-_RE_EMAIL_BRACKET = re.compile(r"\[([a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+)\]")
-_RE_EMAIL = re.compile(r"([a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+)")
-_RE_SENT = re.compile(r"Sent:\s*([^\s|]+)")
-_RE_RECV = re.compile(r"Recv:\s*([^\s|]+)")
-_RE_CACHED = re.compile(r"Cached:\s*([^\s|]+)")
+
 
 class LogsView(QWidget):
-    """View hiển thị 100 nhật ký hoạt động gần nhất có cấu trúc siêu nhẹ."""
+    """Lightweight table view displaying up to 100 latest SQLite activity logs."""
 
     def __init__(self, win=None, parent=None):
         super().__init__(parent)
@@ -46,22 +38,21 @@ class LogsView(QWidget):
         layout.setContentsMargins(16, 14, 16, 14)
         layout.setSpacing(10)
 
-        # Toolbar: Tìm kiếm + Làm mới + Mở tệp Log + Sao chép + Xóa log
         toolbar = QHBoxLayout()
         toolbar.setSpacing(8)
 
         self.txt_search = QLineEdit(self)
         self.txt_search.setPlaceholderText(tr("logs.search_placeholder") or "Tìm kiếm theo từ khóa...")
-        self.txt_search.textChanged.connect(self._filter_table)
+        self._search_timer = QTimer(self)
+        self._search_timer.setSingleShot(True)
+        self._search_timer.setInterval(150)
+        self._search_timer.timeout.connect(lambda: self.load_logs(force=True))
+        self.txt_search.textChanged.connect(self._on_search_changed)
         toolbar.addWidget(self.txt_search, stretch=1)
 
         self.btn_refresh = QPushButton("↻ " + (tr("full_log.btn_refresh") or "Làm mới"), self)
         self.btn_refresh.clicked.connect(lambda: self.load_logs(force=True))
         toolbar.addWidget(self.btn_refresh)
-
-        self.btn_open_file = QPushButton(tr("logs.btn_open_file") or "Mở tệp Log", self)
-        self.btn_open_file.clicked.connect(self._open_log_file)
-        toolbar.addWidget(self.btn_open_file)
 
         self.btn_copy = QPushButton(tr("full_log.btn_copy") or "Sao chép", self)
         self.btn_copy.clicked.connect(self._copy_logs)
@@ -74,7 +65,6 @@ class LogsView(QWidget):
 
         layout.addLayout(toolbar)
 
-        # Unified Lightweight Table: Time | Model | Account | Tokens (4 cols)
         self.table = QTableWidget(0, 4, self)
         self.table.setObjectName("logs_table")
         self._setup_table_headers()
@@ -108,82 +98,44 @@ class LogsView(QWidget):
             item.setTextAlignment(align | Qt.AlignmentFlag.AlignVCenter)
             self.table.setHorizontalHeaderItem(col_idx, item)
 
-    def _parse_lines(self, lines: List[str]) -> List[Dict[str, str]]:
-        entries: List[Dict[str, str]] = []
-        for line in lines:
-            line_str = line.strip()
-            if not line_str or any(k in line_str for k in _NOISE_KEYS):
-                continue
-
-            ts_m = _RE_TS.search(line_str)
-            ts = ts_m.group(1) if ts_m else "--:--:--"
-
-            if "[ROUND-ROBIN #" in line_str:
-                acc_m = _RE_ACC.search(line_str)
-                acc = acc_m.group(1).strip() if acc_m else "--"
-                m_model = _RE_MODEL.search(line_str)
-                if m_model:
-                    act = m_model.group(1).strip()
-                else:
-                    ep_m = _RE_EP.search(line_str)
-                    act = f"{ep_m.group(1).upper()} {ep_m.group(2).split(':')[-1].split('/')[-1]}" if ep_m else "Request"
-                entries.append({"time": ts, "action": act, "acc": acc, "tokens": "-- / --"})
-            elif "[TOKENS]" in line_str:
-                acc_m = _RE_EMAIL_BRACKET.search(line_str)
-                s_m, r_m, c_m = _RE_SENT.search(line_str), _RE_RECV.search(line_str), _RE_CACHED.search(line_str)
-                token_str = f"{s_m.group(1)} / {r_m.group(1)}" if s_m and r_m else ""
-                if token_str and c_m and c_m.group(1) not in ("0", ""):
-                    token_str += f" (+{c_m.group(1)})"
-                acc = acc_m.group(1) if acc_m else ""
-                matched = False
-                for e in reversed(entries):
-                    if acc and e["acc"] == acc and e["tokens"] == "-- / --":
-                        e["tokens"] = token_str
-                        matched = True
-                        break
-                if not matched and token_str:
-                    entries.append({"time": ts, "action": "Tokens Recorded", "acc": acc or "--", "tokens": token_str})
-            elif "[AUTH-" in line_str:
-                action = "Refresh Token" if "AUTH-REFRESH" in line_str else ("Save Token" if "AUTH-PERSIST" in line_str else "Auth Action")
-                acc_m = _RE_EMAIL.search(line_str)
-                entries.append({"time": ts, "action": action, "acc": acc_m.group(1) if acc_m else "--", "tokens": "--"})
-            elif "[CLIENT-ABORT]" in line_str:
-                acc_m = _RE_EMAIL_BRACKET.search(line_str)
-                entries.append({"time": ts, "action": "Client Abort", "acc": acc_m.group(1) if acc_m else "--", "tokens": "--"})
-            elif "[UPSTREAM-ERR]" in line_str or "[UPSTREAM-TIMEOUT]" in line_str:
-                acc_m = _RE_EMAIL_BRACKET.search(line_str)
-                action = "Timeout (45s)" if "TIMEOUT" in line_str else "Upstream Error"
-                entries.append({"time": ts, "action": action, "acc": acc_m.group(1) if acc_m else "--", "tokens": "--"})
-            elif "[ROTATOR-RESTORE]" in line_str:
-                acc_m = _RE_EMAIL_BRACKET.search(line_str)
-                entries.append({"time": ts, "action": "Rotator Restore", "acc": acc_m.group(1) if acc_m else "--", "tokens": "--"})
-        return entries
+    def _on_search_changed(self, _text: str = ""):
+        self._populate_table()
+        self._search_timer.start()
 
     def load_logs(self, force: bool = False):
-        """Đọc và phân tích 100 bản ghi nhật ký gần nhất từ tệp proxy.log."""
-        log_path = get_log_path()
-        if not os.path.exists(log_path):
-            self._last_log_sig = None
-            self._entries = []
-            self.table.setRowCount(0)
-            return
-
+        """Query up to 100 latest structured log rows from SQLite."""
+        query = self.txt_search.text().strip()
         try:
-            st = os.stat(log_path)
-            sig = (st.st_mtime_ns, st.st_size)
-        except OSError:
+            rev = get_logs_rev()
+        except Exception:
             return
+        sig = (rev, query)
         if not force and sig == self._last_log_sig:
             return
 
-        lines = read_tail_lines(log_path, max_lines=1000, max_bytes=512 * 1024)
-        entries = self._parse_lines(lines)
-        if len(entries) < MAX_LOGS and (st.st_size > 512 * 1024 or len(lines) >= 1000):
-            lines = read_tail_lines(log_path, max_lines=4000, max_bytes=2 * 1024 * 1024)
-            entries = self._parse_lines(lines)
+        try:
+            rows = fetch_logs(limit=MAX_LOGS, search=query)
+        except Exception:
+            return
 
         self._last_log_sig = sig
-        self._entries = entries[-MAX_LOGS:]
+        loc = get_system_locale()
+        entries: List[Dict[str, str]] = []
+        for row in rows:
+            is_req = row.get("kind") == "request" or row.get("tokens_sent") is not None
+            entries.append({
+                "time": format_log_timestamp(row.get("created_at"), locale=loc),
+                "action": row.get("model") or row.get("action") or "Request",
+                "acc": row.get("account_email") or "--",
+                "tokens": format_log_tokens(
+                    row.get("tokens_sent"),
+                    row.get("tokens_recv"),
+                    row.get("tokens_cached"),
+                    include_cached=True,
+                    is_request=is_req,
+                ),
+            })
+        self._entries = entries
         self._populate_table()
 
     def _populate_table(self):
@@ -195,10 +147,8 @@ class LogsView(QWidget):
         try:
             self.table.setRowCount(0)
             for e in self._entries:
-                row_vals = [e["time"], e["action"], e["acc"], e["tokens"]]
-                if query and not any(query in v.lower() for v in row_vals):
+                if query and not any(query in v.lower() for v in (e["time"], e["action"], e["acc"], e["tokens"])):
                     continue
-
                 r = self.table.rowCount()
                 self.table.insertRow(r)
 
@@ -225,12 +175,7 @@ class LogsView(QWidget):
             self.table.setUpdatesEnabled(True)
 
     def _filter_table(self, query: str = ""):
-        self._populate_table()
-
-    def _open_log_file(self):
-        log_path = get_log_path()
-        if os.path.exists(log_path):
-            QDesktopServices.openUrl(QUrl.fromLocalFile(log_path))
+        self.load_logs(force=True)
 
     def _copy_logs(self):
         sel_rows = sorted(set(idx.row() for idx in self.table.selectedIndexes()))
@@ -248,16 +193,20 @@ class LogsView(QWidget):
             clear_log()
             self._last_log_sig = None
             self.load_logs(force=True)
+            if self.win and hasattr(self.win, "view_dashboard"):
+                panel = getattr(self.win.view_dashboard, "activity_panel", None)
+                if panel:
+                    panel._last_log_sig = None
+                    panel._read_recent_logs()
 
     def refresh_theme(self):
-        """Đồng bộ màu chữ bảng Logs theo Theme hiện tại."""
+        """Sync table text colors with active theme."""
         self._populate_table()
         self.table.viewport().update()
 
     def retranslate_ui(self):
         self.txt_search.setPlaceholderText(tr("logs.search_placeholder") or "Tìm kiếm theo từ khóa...")
         self.btn_refresh.setText("↻ " + (tr("full_log.btn_refresh") or "Làm mới"))
-        self.btn_open_file.setText(tr("logs.btn_open_file") or "Mở tệp Log")
         self.btn_copy.setText(tr("full_log.btn_copy") or "Sao chép")
         self.btn_clear.setText(tr("btn.clear_log") or "Xóa Log")
         self._setup_table_headers()

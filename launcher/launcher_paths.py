@@ -29,6 +29,7 @@ def get_profiles_base_dir() -> str:
     return os.path.expanduser("~/.config/Antigravity-Profiles")
 
 CONFIG_DIR = get_config_dir()
+DB_FILE = os.path.join(CONFIG_DIR, "antigravity.db")
 PROFILES_FILE = os.path.join(CONFIG_DIR, "profiles.json")
 ACCOUNTS_FILE = os.path.join(CONFIG_DIR, "accounts.json")
 PROFILES_BASE_DIR = get_profiles_base_dir()
@@ -48,7 +49,7 @@ def find_app_binary() -> str:
             if os.path.exists(c):
                 return c
         which_exe = shutil.which("Antigravity.exe") or shutil.which("antigravity.exe")
-        return which_exe or candidates[0]
+        return which_exe or ""
 
     which_bin = shutil.which("antigravity")
     if which_bin:
@@ -62,7 +63,7 @@ def find_app_binary() -> str:
     for c in candidates:
         if os.path.exists(c):
             return c
-    return os.path.expanduser("~/Applications/Antigravity-x64/antigravity")
+    return ""
 
 APP_BINARY = find_app_binary()
 
@@ -160,7 +161,7 @@ USER_AGENT = "antigravity/hub/2.24.0 linux/x64"
 
 PROXY_PAC = (
     "data:application/x-ns-proxy-autoconfig;base64,"
-    "ZnVuY3Rpb24gRmluZFByb3h5Rm9yVVJMKHVybCwgaG9zdCkgewogICAgaWYgKGhvc3QgPT09ICdkYWlseS1jbG91ZGNvZGUtcGEuZ29vZ2xlYXBpcy5jb20nIHx8IGhvc3QgPT09ICdjbG91ZGNvZGUtcGEuZ29vZ2xlYXBpcy5jb20nIHx8IGhvc3QgPT09ICdjbG91ZGFpY29tcGFuaW9uLmdvb2dsZWFwaXMuY29tJyB8fCBob3N0ID09PSAnZ2VuZXJhdGl2ZWxhbmd1YWdlLmdvb2dsZWFwaXMuY29tJyB8fCBob3N0LmluZGV4T2YoJ2Nsb3VkY29kZScpICE9PSAtMSB8fCBob3N0LmluZGV4T2YoJ2NvbXBhbmlvbicpICE9PSAtMSB8fCBob3N0LmluZGV4T2YoJ2dlbmVyYXRpdmVsYW5ndWFnZScpICE9PSAtMSB8fCB1cmwuaW5kZXhPZignY2xvdWRjb2RlJykgIT09IC0xIHx8IHVybC5pbmRleE9mKCdnZW5lcmF0aXZlbGFuZ3VhZ2UnKSAhPT0gLTEgfHwgdXJsLmluZGV4T2YoJ2Nsb3VkYWljb21wYW5pb24nKSAhPT0gLTEpIHsKICAgICAgICByZXR1cm4gJ1BST1hZIDEyNy4wLjAuMToyMDEzMDsgRElSRUNUJzsKICAgIH0KICAgIHJldHVybiAnRElSRUNUJzsKfQ=="
+    "ZnVuY3Rpb24gRmluZFByb3h5Rm9yVVJMKHVybCwgaG9zdCkgewogICAgdmFyIGggPSAoaG9zdCB8fCAnJykudG9Mb3dlckNhc2UoKTsKICAgIGlmIChoLnNsaWNlKC0xNSkgPT09ICcuZ29vZ2xlYXBpcy5jb20nICYmIChoLmluZGV4T2YoJ2Nsb3VkY29kZScpICE9PSAtMSB8fCBoLmluZGV4T2YoJ2NvbXBhbmlvbicpICE9PSAtMSB8fCBoLmluZGV4T2YoJ2dlbmVyYXRpdmVsYW5ndWFnZScpICE9PSAtMSkpIHsKICAgICAgICByZXR1cm4gJ1BST1hZIDEyNy4wLjAuMToyMDEzMDsgRElSRUNUJzsKICAgIH0KICAgIHJldHVybiAnRElSRUNUJzsKfQ=="
 )
 
 def get_certificate_spki_fingerprint(cert_path: str) -> str:

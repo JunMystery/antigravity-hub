@@ -21,8 +21,9 @@ from PyQt6.QtCore import QTimer, Qt
 from launcher_i18n import tr, get_current_language
 from launcher_theme import get_palette, set_semantic_text
 from launcher_storage import (
-    CONFIG_DIR, ACCOUNTS_FILE, load_accounts, load_data
+    CONFIG_DIR, PROXY_PORT, load_accounts, load_data, resolve_storage_context
 )
+import launcher_db
 from launcher_proxy import ensure_proxy_running
 from launcher_browser_close import try_close_oauth_browser_tab
 
@@ -46,10 +47,15 @@ def start_google_oauth_flow(parent_window):
         ensure_proxy_running()
         QApplication.processEvents()
         qs = urllib.parse.urlencode({"lang": cur_lang})
-        req = urllib.request.Request(f"http://127.0.0.1:20130/_oauth/start?{qs}")
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{PROXY_PORT}/_oauth/start?{qs}",
+            headers={"X-Antigravity-Control": "1"}
+        )
         with urllib.request.urlopen(req, timeout=5) as r:
             oauth_data = json.loads(r.read().decode())
         auth_url = oauth_data.get("authUrl")
+        if not auth_url:
+            raise ValueError("Missing authUrl in OAuth response")
     except Exception as e:
         QApplication.restoreOverrideCursor()
         QMessageBox.critical(
@@ -83,16 +89,21 @@ def start_google_oauth_flow(parent_window):
     layout.addWidget(lbl_sub)
 
     btn_copy = QPushButton(tr("oauth.copy_link"))
+    copy_reset_timer = QTimer(btn_copy)
+    copy_reset_timer.setSingleShot(True)
+    copy_reset_timer.setInterval(2000)
+    copy_reset_timer.timeout.connect(lambda: btn_copy.setText(tr("oauth.copy_link")))
     def on_copy_clicked():
         QApplication.clipboard().setText(auth_url)
         btn_copy.setText(tr("oauth.link_copied"))
-        QTimer.singleShot(2000, lambda: btn_copy.setText(tr("oauth.copy_link")))
+        copy_reset_timer.start()
     btn_copy.clicked.connect(on_copy_clicked)
     layout.addWidget(btn_copy)
 
     # Multi-signal Detection Snapshot
     start_time_ms = int(time.time() * 1000)
-    initial_mtime = os.path.getmtime(ACCOUNTS_FILE) if os.path.exists(ACCOUNTS_FILE) else 0
+    cfg_dir, db_path, _ = resolve_storage_context()
+    initial_rev = launcher_db.get_meta("config_rev", "0", db_path=db_path, config_dir=cfg_dir)
     initial_accs = load_accounts()
     initial_snapshot = {
         (a.get("id") or a.get("email") or "").lower(): a.get("accessToken")
@@ -141,22 +152,21 @@ def start_google_oauth_flow(parent_window):
             except Exception:
                 pass
 
-        # Signal 2: Kiểm tra thay đổi mtime & nội dung accounts.json
-        if os.path.exists(ACCOUNTS_FILE):
-            try:
-                cur_mtime = os.path.getmtime(ACCOUNTS_FILE)
-                if cur_mtime > initial_mtime:
-                    cur_accs = load_accounts()
-                    if len(cur_accs) > len(initial_accs):
+        # Signal 2: Check SQLite config_rev & accounts table changes
+        try:
+            cur_rev = launcher_db.get_meta("config_rev", "0", db_path=db_path, config_dir=cfg_dir)
+            if cur_rev != initial_rev:
+                cur_accs = load_accounts()
+                if len(cur_accs) > len(initial_accs):
+                    complete_oauth()
+                    return
+                for a in cur_accs:
+                    k = (a.get("id") or a.get("email") or "").lower()
+                    if k not in initial_snapshot or initial_snapshot[k] != a.get("accessToken"):
                         complete_oauth()
                         return
-                    for a in cur_accs:
-                        k = (a.get("id") or a.get("email") or "").lower()
-                        if k not in initial_snapshot or initial_snapshot[k] != a.get("accessToken"):
-                            complete_oauth()
-                            return
-            except Exception:
-                pass
+        except Exception:
+            pass
 
     poll_timer = QTimer(dialog)
     poll_timer.timeout.connect(check_poll)

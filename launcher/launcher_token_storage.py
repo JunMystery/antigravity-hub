@@ -6,58 +6,53 @@ Lưu trữ độc lập với proxy.log, gom nhóm theo khung giờ (24h, 7D, 30
 
 import os
 import json
-import copy
 import time
 from datetime import datetime, timezone, timedelta
 from typing import Dict, Any, Optional
 
 try:
-    from launcher.launcher_storage import CONFIG_DIR
+    from launcher_storage import resolve_storage_context
+    import launcher_db
 except ImportError:
-    from launcher_storage import CONFIG_DIR
+    from launcher.launcher_storage import resolve_storage_context
+    from launcher import launcher_db
 
-TOKEN_METRICS_FILE = os.path.join(CONFIG_DIR, "token_metrics.json")
-_METRICS_FILE_CACHE = {}
 _AGG_CACHE = {}
 
 
+def _resolve_db() -> tuple[str, str]:
+    cfg_dir, db_path, _ = resolve_storage_context()
+    return cfg_dir, db_path
+
+
 def get_token_metrics_path() -> str:
-    """Trả về đường dẫn tệp token_metrics.json."""
-    return TOKEN_METRICS_FILE
-
-
-def _stat_sig(file_path: str):
-    try:
-        st = os.stat(file_path)
-        return (st.st_mtime_ns, st.st_size)
-    except OSError:
-        return None
+    """Return active SQLite database path storing token metrics."""
+    _, db_path = _resolve_db()
+    return db_path
 
 
 def load_token_metrics(file_path: Optional[str] = None) -> Dict[str, Any]:
-    """Đọc dữ liệu token từ file JSON độc lập (có bộ nhớ đệm theo mtime/size)."""
-    target_path = file_path or TOKEN_METRICS_FILE
-    sig = _stat_sig(target_path)
-    if sig is not None:
-        cached = _METRICS_FILE_CACHE.get(target_path)
-        if cached and cached[0] == sig:
-            return copy.deepcopy(cached[1])
-        try:
-            with open(target_path, "r", encoding="utf-8", errors="ignore") as f:
-                data = json.load(f)
+    """Load token metrics from SQLite (or explicit legacy JSON path if provided)."""
+    if file_path and file_path.endswith(".json"):
+        if os.path.exists(file_path):
+            try:
+                with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
+                    data = json.load(f)
                 if isinstance(data, dict):
-                    if "lifetime" not in data:
-                        data["lifetime"] = {"sent": 0, "received": 0, "cached": 0, "total": 0, "requests": 0}
-                    if "hourly" not in data:
-                        data["hourly"] = {}
-                    _METRICS_FILE_CACHE[target_path] = (sig, data)
-                    return copy.deepcopy(data)
-        except Exception:
-            pass
-    return {
-        "lifetime": {"sent": 0, "received": 0, "cached": 0, "total": 0, "requests": 0},
-        "hourly": {}
-    }
+                    data.setdefault("lifetime", {"sent": 0, "received": 0, "cached": 0, "total": 0, "requests": 0})
+                    data.setdefault("hourly", {})
+                    return data
+            except Exception:
+                pass
+        return {
+            "lifetime": {"sent": 0, "received": 0, "cached": 0, "total": 0, "requests": 0},
+            "hourly": {},
+        }
+
+    cfg_dir, default_db = _resolve_db()
+    target_db = file_path or default_db
+    target_dir = os.path.dirname(os.path.abspath(target_db)) if file_path else cfg_dir
+    return launcher_db.load_raw_token_metrics(db_path=target_db, config_dir=target_dir)
 
 
 def format_full_number(count: int) -> str:
@@ -92,19 +87,32 @@ def get_aggregated_tokens(
     now_dt: Optional[datetime] = None
 ) -> Dict[str, Any]:
     """
-    Tổng hợp số liệu token theo khung thời gian: '24h', '7d', '30d', 'all'.
-    Trả về dict gồm: sent, received, cached, total, requests, cache_ratio.
+    Aggregate token metrics by timeframe: '24h', '7d', '30d', 'all'.
+    Uses SQL SUM queries with revision caching unless explicit metrics_data is supplied.
     """
     tf = (timeframe or "24h").lower()
-    use_cache = metrics_data is None and now_dt is None
-    cache_key = None
-    if use_cache:
-        sig = _stat_sig(TOKEN_METRICS_FILE)
+    delta_map = {
+        "24h": timedelta(hours=24),
+        "7d": timedelta(days=7),
+        "30d": timedelta(days=30),
+    }
+
+    if metrics_data is None and now_dt is None:
+        cfg_dir, db_path = _resolve_db()
+        rev = launcher_db.get_tokens_rev(db_path=db_path, config_dir=cfg_dir)
         minute_key = "all" if tf == "all" else int(time.time() // 60)
-        cache_key = (TOKEN_METRICS_FILE, tf, sig, minute_key)
-        cached_agg = _AGG_CACHE.get((TOKEN_METRICS_FILE, tf))
+        cache_key = (db_path, tf, rev, minute_key)
+        cached_agg = _AGG_CACHE.get((db_path, tf))
         if cached_agg and cached_agg[0] == cache_key:
             return dict(cached_agg[1])
+
+        cutoff_iso = None
+        if tf != "all":
+            cutoff_dt = datetime.now(timezone.utc) - delta_map.get(tf, timedelta(hours=24))
+            cutoff_iso = cutoff_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+        res = launcher_db.query_token_metrics_agg(tf, cutoff_iso=cutoff_iso, db_path=db_path, config_dir=cfg_dir)
+        _AGG_CACHE[(db_path, tf)] = (cache_key, res)
+        return dict(res)
 
     data = metrics_data if metrics_data is not None else load_token_metrics()
 
@@ -116,16 +124,8 @@ def get_aggregated_tokens(
         t = life.get("total", s + r)
         n = life.get("requests", 0)
         ratio = round((c / (s + c) * 100), 1) if (s + c) > 0 else 0.0
-        res = {"sent": s, "received": r, "cached": c, "total": t, "requests": n, "cache_ratio": ratio}
-        if use_cache:
-            _AGG_CACHE[(TOKEN_METRICS_FILE, tf)] = (cache_key, res)
-        return dict(res)
+        return {"sent": s, "received": r, "cached": c, "total": t, "requests": n, "cache_ratio": ratio}
 
-    delta_map = {
-        "24h": timedelta(hours=24),
-        "7d": timedelta(days=7),
-        "30d": timedelta(days=30),
-    }
     cutoff_delta = delta_map.get(tf, timedelta(hours=24))
     now = now_dt or datetime.now(timezone.utc)
     cutoff = now - cutoff_delta
@@ -154,10 +154,7 @@ def get_aggregated_tokens(
             continue
 
     ratio = round((cached_total / (sent_total + cached_total) * 100), 1) if (sent_total + cached_total) > 0 else 0.0
-    res = {
+    return {
         "sent": sent_total, "received": recv_total, "cached": cached_total,
         "total": total_tokens, "requests": req_count, "cache_ratio": ratio
     }
-    if use_cache:
-        _AGG_CACHE[(TOKEN_METRICS_FILE, tf)] = (cache_key, res)
-    return dict(res)

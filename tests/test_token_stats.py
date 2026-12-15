@@ -6,6 +6,7 @@ bảo toàn dữ liệu token khi xóa proxy.log, và các widget UI.
 """
 
 import os
+import sys
 import json
 import shutil
 import tempfile
@@ -13,14 +14,20 @@ import unittest
 from datetime import datetime, timezone, timedelta
 from unittest.mock import MagicMock, patch
 
-from launcher.launcher_token_storage import (
+ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT_DIR, "launcher"))
+
+import launcher_storage
+import launcher_db
+from launcher_token_storage import (
     load_token_metrics,
     format_token_count,
     format_full_number,
     get_aggregated_tokens,
     get_token_metrics_path
 )
-from launcher.launcher_log_manager import clear_log
+import launcher_log_manager
+from launcher_log_manager import clear_log
 
 
 class TestTokenStorageAndAggregation(unittest.TestCase):
@@ -110,28 +117,22 @@ class TestTokenStorageAndAggregation(unittest.TestCase):
         self.assertEqual(agg_all["requests"], 4)
 
     def test_token_stats_preserved_when_clear_log_called(self):
-        """Đảm bảo xóa log không ảnh hưởng đến dữ liệu token_metrics.json."""
-        log_file = os.path.join(self.test_dir, "proxy.log")
-        with open(log_file, "w", encoding="utf-8") as f:
-            f.write("Some dummy proxy log lines\n")
-
-        token_file = os.path.join(self.test_dir, "token_metrics.json")
-        token_payload = {
-            "lifetime": {"sent": 5000, "received": 1000, "cached": 2000, "total": 6000, "requests": 2},
-            "hourly": {}
-        }
-        with open(token_file, "w", encoding="utf-8") as f:
-            json.dump(token_payload, f)
-
-        # Mock LOG_FILE sang temp dir
-        with patch("launcher.launcher_log_manager.LOG_FILE", log_file):
+        """Ensure clear_log clears SQLite logs while preserving token metrics."""
+        db_path = os.path.join(self.test_dir, "antigravity.db")
+        with patch.object(launcher_storage, "CONFIG_DIR", self.test_dir), \
+             patch.object(launcher_storage, "DB_FILE", db_path), \
+             patch.object(launcher_log_manager, "DB_FILE", db_path):
+            launcher_log_manager.insert_log(kind="request", model="gemini-2.5-flash", account_email="a@test.com")
+            with launcher_db.connect_db(db_path=db_path, config_dir=self.test_dir) as conn:
+                conn.execute(
+                    "UPDATE token_metrics_lifetime SET sent = 5000, received = 1000, cached = 2000, total = 6000, requests = 2 WHERE id = 1"
+                )
             self.assertTrue(clear_log())
-            self.assertEqual(os.path.getsize(log_file), 0)
+            self.assertEqual(launcher_log_manager.fetch_logs(), [])
 
-        # Kiểm tra token_metrics.json vẫn nguyên vẹn
-        persisted = load_token_metrics(token_file)
-        self.assertEqual(persisted["lifetime"]["sent"], 5000)
-        self.assertEqual(persisted["lifetime"]["cached"], 2000)
+            persisted = load_token_metrics(db_path)
+            self.assertEqual(persisted["lifetime"]["sent"], 5000)
+            self.assertEqual(persisted["lifetime"]["cached"], 2000)
 
 
 class TestTokenWidgets(unittest.TestCase):
@@ -140,11 +141,25 @@ class TestTokenWidgets(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         from PyQt6.QtWidgets import QApplication
-        import sys
         cls.app = QApplication.instance() or QApplication(sys.argv)
+        cls._tmp_dir = tempfile.mkdtemp()
+        cls._db_path = os.path.join(cls._tmp_dir, "antigravity.db")
+        cls._patches = [
+            patch.object(launcher_storage, "CONFIG_DIR", cls._tmp_dir),
+            patch.object(launcher_storage, "DB_FILE", cls._db_path),
+            patch.object(launcher_log_manager, "DB_FILE", cls._db_path),
+        ]
+        for p in cls._patches:
+            p.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        for p in reversed(getattr(cls, "_patches", [])):
+            p.stop()
+        shutil.rmtree(getattr(cls, "_tmp_dir", ""), ignore_errors=True)
 
     def test_token_metrics_bar_creation_and_switch(self):
-        from launcher.launcher_token_widget import TokenMetricsBar
+        from launcher_token_widget import TokenMetricsBar
         bar = TokenMetricsBar()
         self.assertEqual(bar.active_timeframe, "24h")
         self.assertEqual(bar.card_sent.height(), 48)
@@ -189,27 +204,33 @@ class TestTokenWidgets(unittest.TestCase):
         self.assertEqual(proc.returncode, 0)
 
     def test_full_log_dialog_creation(self):
-        from launcher.launcher_full_log_dialog import FullLogDialog
-        with tempfile.NamedTemporaryFile("w", delete=False) as tf:
-            tf.write("2026-11-16 10:00:00 [MAIN] POST streamGenerateContent -> ok\n")
-            tf.write("2026-11-16 10:01:00 [TOKENS] Sent: 1.2k | Recv: 300 | Cached: 800\n")
-            temp_path = tf.name
-
-        try:
-            with patch("launcher.launcher_full_log_dialog.get_log_path", return_value=temp_path):
+        from launcher_full_log_dialog import FullLogDialog
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = os.path.join(tmpdir, "antigravity.db")
+            fixed_ms = 1797300000000
+            expected_date = launcher_log_manager.format_log_timestamp(fixed_ms)
+            with patch.object(launcher_log_manager, "DB_FILE", db_path):
+                launcher_log_manager.insert_log(
+                    kind="request", tag="MAIN", model="streamGenerateContent",
+                    account_email="u1@test.com", tokens_sent=1200, tokens_recv=300, tokens_cached=800,
+                    created_at=fixed_ms
+                )
+                launcher_log_manager.insert_log(
+                    kind="auth", tag="GENERAL", action="Refresh Token",
+                    account_email="auth@test.com", created_at=fixed_ms + 1000
+                )
                 dlg = FullLogDialog()
-                self.assertIn("streamGenerateContent", dlg.log_viewer.toPlainText())
+                text = dlg.log_viewer.toPlainText()
+                self.assertIn(expected_date, text)
+                self.assertIn("streamGenerateContent", text)
 
-                # Test lọc tìm kiếm
-                dlg._filter_logs("TOKENS")
-                self.assertIn("Sent: 1.2k", dlg.log_viewer.toPlainText())
-                self.assertNotIn("streamGenerateContent", dlg.log_viewer.toPlainText())
-        finally:
-            if os.path.exists(temp_path):
-                os.remove(temp_path)
+                dlg._filter_logs("Refresh Token")
+                filtered_text = dlg.log_viewer.toPlainText()
+                self.assertIn("Refresh Token", filtered_text)
+                self.assertNotIn("streamGenerateContent", filtered_text)
 
     def test_activity_logs_panel_50_limit(self):
-        from launcher.launcher_activity_widget import ActivityLogsPanel, MAX_RECENT_LOGS
+        from launcher_activity_widget import ActivityLogsPanel, MAX_RECENT_LOGS
         self.assertEqual(MAX_RECENT_LOGS, 50)
         panel = ActivityLogsPanel()
         dummy_logs = [{"details": f"req {i}", "timestamp": "12:00:00"} for i in range(70)]
@@ -218,27 +239,22 @@ class TestTokenWidgets(unittest.TestCase):
 
     def test_dashboard_size_policies_for_scaling(self):
         from PyQt6.QtWidgets import QSizePolicy
-        from launcher.launcher_token_widget import TokenMetricsBar
+        from launcher_token_widget import TokenMetricsBar
         bar = TokenMetricsBar()
         self.assertEqual(bar.sizePolicy().verticalPolicy(), QSizePolicy.Policy.Fixed)
         self.assertEqual(bar.card_sent.sizePolicy().verticalPolicy(), QSizePolicy.Policy.Fixed)
         self.assertEqual(bar.card_sent.height(), 48)
 
     def test_locked_minimum_sizes(self):
-        import sys
-        ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        LAUNCHER_DIR = os.path.join(ROOT_DIR, "launcher")
-        if LAUNCHER_DIR not in sys.path:
-            sys.path.insert(0, LAUNCHER_DIR)
-        import launcher_storage
         import launcher_window
-        from launcher.launcher_full_log_dialog import FullLogDialog
+        from launcher_full_log_dialog import FullLogDialog
 
         with tempfile.TemporaryDirectory() as tmp_dir:
             cfg_dir = os.path.join(tmp_dir, "config")
             prof_base = os.path.join(tmp_dir, "profiles_base")
             os.makedirs(cfg_dir, exist_ok=True)
             with patch.object(launcher_storage, "CONFIG_DIR", cfg_dir), \
+                 patch.object(launcher_storage, "DB_FILE", os.path.join(cfg_dir, "antigravity.db")), \
                  patch.object(launcher_storage, "PROFILES_FILE", os.path.join(cfg_dir, "profiles.json")), \
                  patch.object(launcher_storage, "ACCOUNTS_FILE", os.path.join(cfg_dir, "accounts.json")), \
                  patch.object(launcher_storage, "PROFILES_BASE_DIR", prof_base), \
@@ -258,9 +274,9 @@ class TestTokenWidgets(unittest.TestCase):
         self.assertEqual(dlg.minimumHeight(), 400)
 
     def test_no_decorative_emojis(self):
-        from launcher.launcher_token_widget import TokenMetricsBar
-        from launcher.launcher_full_log_dialog import FullLogDialog
-        from launcher.launcher_activity_widget import ActivityLogsPanel
+        from launcher_token_widget import TokenMetricsBar
+        from launcher_full_log_dialog import FullLogDialog
+        from launcher_activity_widget import ActivityLogsPanel
         bar = TokenMetricsBar()
         self.assertNotIn("⚡", bar.lbl_bar_title.text())
         panel = ActivityLogsPanel()

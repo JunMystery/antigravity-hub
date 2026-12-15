@@ -29,36 +29,32 @@ class TestDataPersistenceAndSetup(unittest.TestCase):
         shutil.rmtree(self.tmp_dir, ignore_errors=True)
 
     def test_atomic_save_and_corrupt_recovery_from_bak(self):
+        with open(self.prof_file, "w", encoding="utf-8") as f:
+            f.write("{broken_json")
+        with open(self.prof_file + ".bak", "w", encoding="utf-8") as f:
+            json.dump({
+                "settings": {"requests_per_account": 7, "language": "en", "model_rules": [{"pattern": "opus"}]},
+                "profiles": [{"id": "a1", "email": "vip@test.com", "order": 1, "enabled": True}],
+            }, f)
+        with open(self.acc_file + ".bak", "w", encoding="utf-8") as f:
+            json.dump({"accounts": [{"id": "a1", "email": "vip@test.com", "refreshToken": "r1"}]}, f)
+
         with patch.object(launcher_storage, "CONFIG_DIR", self.cfg_dir), \
+             patch.object(launcher_storage, "DB_FILE", os.path.join(self.cfg_dir, "antigravity.db")), \
              patch.object(launcher_storage, "PROFILES_FILE", self.prof_file), \
              patch.object(launcher_storage, "ACCOUNTS_FILE", self.acc_file), \
              patch.object(launcher_storage, "PROFILES_BASE_DIR", self.prof_base):
-            original = {
-                "settings": {"requests_per_account": 5, "language": "en", "model_rules": [{"pattern": "opus"}]},
-                "profiles": [{"id": "a1", "email": "vip@test.com", "order": 1, "enabled": True}]
-            }
-            launcher_storage.save_data(original)
-            original["settings"]["requests_per_account"] = 7
-            launcher_storage.save_data(original)
-
-            self.assertTrue(os.path.exists(self.prof_file + ".bak"))
-            self.assertFalse(any(name.endswith(".tmp") for name in os.listdir(self.cfg_dir)))
-
-            # Corrupt primary profiles.json -> should auto-recover from .bak
-            with open(self.prof_file, "w", encoding="utf-8") as f:
-                f.write("{broken_json")
             recovered = launcher_storage.load_data()
             self.assertEqual(recovered["profiles"][0]["email"], "vip@test.com")
+            self.assertEqual(recovered["settings"]["requests_per_account"], 7)
             self.assertEqual(recovered["settings"]["model_rules"][0]["pattern"], "opus")
-            self.assertTrue(any(".corrupt." in n for n in os.listdir(self.cfg_dir)))
 
-            # Accounts backup recovery
-            launcher_storage.save_accounts([{"id": "a1", "email": "vip@test.com", "refreshToken": "r1"}])
-            launcher_storage.save_accounts([{"id": "a1", "email": "vip@test.com", "refreshToken": "r2"}])
-            os.remove(self.acc_file)
             accs = launcher_storage.load_accounts()
             self.assertEqual(len(accs), 1)
             self.assertEqual(accs[0]["refreshToken"], "r1")
+
+            launcher_storage.save_accounts([{"id": "a1", "email": "vip@test.com", "refreshToken": "r2"}])
+            self.assertEqual(launcher_storage.load_accounts()[0]["refreshToken"], "r2")
 
     def test_root_ca_stored_under_config_dir_and_migrates_legacy(self):
         self.assertEqual(
@@ -129,11 +125,10 @@ class TestDataPersistenceAndSetup(unittest.TestCase):
             self.assertEqual(data_upd["settings"]["window_geometry"], "xyz")
             self.assertEqual(data_upd["settings"]["model_rules"][0]["pattern"], "claude")
 
-            # Tự phục hồi profiles từ accounts.json nếu profiles.json bị ghi rỗng bên ngoài
+            # Auto-recover profiles from accounts when profiles list is empty
             existing_dir = os.path.join(self.prof_base, "vip_test_com")
             os.makedirs(existing_dir, exist_ok=True)
-            with open(self.prof_file, "w", encoding="utf-8") as f:
-                json.dump({"settings": {"requests_per_account": 4}, "profiles": []}, f)
+            launcher_storage.save_data({"settings": {"requests_per_account": 4}, "profiles": []}, allow_empty_profiles=True)
             recovered = launcher_storage.load_data()
             self.assertEqual(len(recovered["profiles"]), 1)
             self.assertEqual(recovered["profiles"][0]["email"], "vip@test.com")
@@ -146,8 +141,8 @@ class TestDataPersistenceAndSetup(unittest.TestCase):
 
     def test_setup_scripts_english_and_structure(self):
         for rel, required in (
-            ("setup.bat", ("cd /d \"%~dp0\"", "--no-pause", "call npm install", "--stop-proxy", "--install-cert", "--create-shortcut", "[1/5]", "[5/5]", "[OK]", "[ERROR]")),
-            ("setup.sh", ("set -euo pipefail", "SCRIPT_DIR", "python3 -m pip", "npm install", "--stop-proxy", "--install-cert", "--create-shortcut", "[1/5]", "[5/5]", "[OK]", "[ERROR]")),
+            ("setup.bat", ("cd /d \"%~dp0\"", "--no-pause", "call npm install", "--stop-proxy", "--install-cert", "--create-shortcut", "22.5+", "[1/5]", "[5/5]", "[OK]", "[ERROR]")),
+            ("setup.sh", ("set -euo pipefail", "SCRIPT_DIR", "python3 -m pip", "npm install", "--stop-proxy", "--install-cert", "--create-shortcut", "22.5+", "[1/5]", "[5/5]", "[OK]", "[ERROR]")),
             ("install.sh", ("set -euo pipefail", "setup.sh", "antigravity-launcher", "[OK]")),
         ):
             path = os.path.join(ROOT_DIR, rel)

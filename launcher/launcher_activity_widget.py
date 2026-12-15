@@ -16,7 +16,10 @@ from PyQt6.QtGui import QColor
 
 from launcher_i18n import tr
 from launcher_theme import get_palette
-from launcher_log_manager import get_log_path, parse_log_lines, read_tail_lines
+from launcher_log_manager import (
+    fetch_recent_requests, get_logs_rev, get_system_locale,
+    format_log_timestamp, format_log_tokens,
+)
 from launcher_token_delegate import TokenInOutDelegate
 
 MAX_RECENT_LOGS = 50
@@ -24,7 +27,7 @@ MAX_RECENT_LOGS = 50
 def is_actionable_log(item: Dict[str, Any]) -> bool:
     """Loại bỏ các thông báo hệ thống, lỗi kết nối, biểu ngữ khởi động và token actions để Dashboard chỉ hiển thị AI Log."""
     text = (item.get("raw", "") or item.get("details", "")).strip()
-    if not text or re.match(r"^\[\d{2}:\d{2}:\d{2}\]\s*$", text):
+    if not text or re.match(r"^\[(?:\d{4}-\d{2}-\d{2}\s+)?\d{2}:\d{2}:\d{2}\]\s*$", text):
         return False
     upper = text.upper()
     ignore_patterns = [
@@ -223,20 +226,31 @@ class ActivityLogsPanel(QWidget):
         self._populate_table(self._history)
 
     def _read_recent_logs(self) -> None:
-        """Đọc và phân tích các dòng log mới nhất từ file proxy.log."""
-        log_path = get_log_path()
-        if not os.path.exists(log_path):
-            return
+        """Load up to 50 latest AI requests from SQLite gated by logs_rev."""
         try:
-            st = os.stat(log_path)
-            sig = (st.st_mtime_ns, st.st_size)
-            if sig == self._last_log_sig:
+            rev = get_logs_rev()
+            if rev == self._last_log_sig:
                 return
-            self._last_log_sig = sig
-            self._last_log_size = st.st_size
-            lines = read_tail_lines(log_path, max_lines=1000)
-            parsed = parse_log_lines(lines)
-            self.update_logs(parsed)
+            rows = fetch_recent_requests(limit=MAX_RECENT_LOGS)
+            self._last_log_sig = rev
+            loc = get_system_locale()
+            items = [
+                {
+                    "model": row.get("model") or row.get("action") or "Request",
+                    "in_out": format_log_tokens(
+                        row.get("tokens_sent"),
+                        row.get("tokens_recv"),
+                        include_cached=False,
+                        is_request=True,
+                    ),
+                    "timestamp": format_log_timestamp(row.get("created_at"), locale=loc),
+                    "acc": row.get("account_email") or "",
+                    "raw": row.get("details") or "",
+                }
+                for row in rows
+            ]
+            self._history = items
+            self._populate_table(self._history)
         except Exception:
             pass
 

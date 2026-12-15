@@ -145,6 +145,76 @@ class TestPinningAndModelRouting(unittest.TestCase):
             self.assertEqual(out_off["opusAfterOffEmail"], "u2@test.com")
             self.assertEqual(out_off["opusAfterOffReason"], "pinned")
 
+    def test_compressed_payload_model_rule_session_and_rewrite(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            rules = [{"pattern": "gemini-4-hydrogen-high", "match_type": "exact", "account_email": "u2@test.com", "account_id": "a2", "enabled": True}]
+            acc_file, prof_file, state_file = self._setup_files(tmp_dir, rules=rules)
+            code = f"""
+            const zlib = require("node:zlib");
+            const {{ AccountRotator }} = require("./proxy/account_rotator");
+            const {{ extractModelName, rewriteChatPayload }} = require("./proxy/chat_payload_helper");
+            const {{ sessionAffinity }} = require("./proxy/session_affinity");
+
+            const cfg = {{ ACCOUNTS_FILE: {json.dumps(acc_file)}, PROFILES_FILE: {json.dumps(prof_file)}, ROTATOR_STATE_FILE: {json.dumps(state_file)} }};
+            const r = new AccountRotator(cfg);
+            r.loadState();
+
+            const rawJson = {{
+              request: {{ model: "gemini-4-hydrogen-high" }},
+              metadata: {{ conversationId: "conv-gz-1", ideType: "antigravity" }}
+            }};
+            const plainBuf = Buffer.from(JSON.stringify(rawJson), "utf8");
+            const gzBuf = zlib.gzipSync(plainBuf);
+            const brBuf = zlib.brotliCompressSync(plainBuf);
+
+            const allocGz = r.allocateAccountForRequest(
+              "/v1internal:streamGenerateContent",
+              "daily-cloudcode-pa.googleapis.com",
+              {{ "content-encoding": "gzip" }},
+              gzBuf
+            );
+            const allocBr = r.allocateAccountForRequest(
+              "/v1internal:streamGenerateContent",
+              "daily-cloudcode-pa.googleapis.com",
+              {{ "content-encoding": "br" }},
+              brBuf
+            );
+            const modelNoHdr = extractModelName("/v1internal:streamGenerateContent", gzBuf);
+            const sessNoHdr = sessionAffinity.extractSessionId({{}}, gzBuf);
+
+            const rewrittenGz = rewriteChatPayload(
+              gzBuf,
+              {{ projectId: "proj-custom-123" }},
+              "daily-cloudcode-pa.googleapis.com",
+              {{ "content-encoding": "gzip" }}
+            );
+            const decodedRewritten = JSON.parse(zlib.gunzipSync(rewrittenGz).toString("utf8"));
+
+            console.log(JSON.stringify({{
+              gzAcc: allocGz.account.email,
+              gzReason: allocGz.lockReason,
+              gzModel: allocGz.modelName,
+              gzSess: allocGz.sessionId,
+              brAcc: allocBr.account.email,
+              brReason: allocBr.lockReason,
+              modelNoHdr,
+              sessNoHdr,
+              rewrittenProject: decodedRewritten.project,
+              rewrittenIdeVer: decodedRewritten.metadata.ideVersion
+            }}));
+            """
+            out = run_node(code)
+            self.assertEqual(out["gzAcc"], "u2@test.com")
+            self.assertEqual(out["gzReason"], "model_rule")
+            self.assertEqual(out["gzModel"], "gemini-4-hydrogen-high")
+            self.assertEqual(out["gzSess"], "conv-gz-1")
+            self.assertEqual(out["brAcc"], "u2@test.com")
+            self.assertEqual(out["brReason"], "model_rule")
+            self.assertEqual(out["modelNoHdr"], "gemini-4-hydrogen-high")
+            self.assertEqual(out["sessNoHdr"], "conv-gz-1")
+            self.assertEqual(out["rewrittenProject"], "proj-custom-123")
+            self.assertEqual(out["rewrittenIdeVer"], "2.24.0")
+
 
 class TestLauncherUiAndDiscovery(unittest.TestCase):
     def test_compact_status_bar_inline_selector(self):
@@ -171,14 +241,14 @@ class TestLauncherUiAndDiscovery(unittest.TestCase):
         self.assertEqual(selected, ["a2@x.com"])
 
     def test_discover_models_from_logs_and_payload(self):
+        import launcher_log_manager as lm
         from launcher_model_discovery import discover_models_from_logs, _extract_model_ids_from_payload
 
         with tempfile.TemporaryDirectory() as tmp_dir:
-            log_file = os.path.join(tmp_dir, "proxy.log")
-            with open(log_file, "w", encoding="utf-8") as f:
-                f.write("[10:00:01] [ROUND-ROBIN #1] [MAIN] POST [MODEL: gemini-2.5-flash] /v1\n")
-                f.write("[10:00:02] [ROUND-ROBIN #2] [MAIN] POST [MODEL: claude-opus-4-6] /v1\n")
-            with patch("launcher_model_discovery.get_log_path", return_value=log_file):
+            db_path = os.path.join(tmp_dir, "antigravity.db")
+            with patch.object(lm, "DB_FILE", db_path):
+                lm.insert_log(kind="request", tag="MAIN", model="gemini-2.5-flash", account_email="u1@test.com")
+                lm.insert_log(kind="request", tag="MAIN", model="claude-opus-4-6", account_email="u1@test.com")
                 found = discover_models_from_logs()
             self.assertEqual(found, ["claude-opus-4-6", "gemini-2.5-flash"])
 

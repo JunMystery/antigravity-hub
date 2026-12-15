@@ -9,11 +9,12 @@ import re
 import json
 import time
 import shutil
+import threading
 
 # Re-export các đường dẫn, binary detector và hằng số cấu hình từ launcher_paths
 from launcher_paths import (
     BASE_DIR, PROXY_DIR, ASSETS_DIR, ASSET_ICO, ASSET_PNG,
-    CONFIG_DIR, PROFILES_FILE, ACCOUNTS_FILE, PROFILES_BASE_DIR,
+    CONFIG_DIR, DB_FILE, PROFILES_FILE, ACCOUNTS_FILE, PROFILES_BASE_DIR,
     APP_BINARY, IDE_BINARY, APP_ICON, ROOT_CA, PROXY_SCRIPT, PROXY_PORT,
     PID_FILE, LAUNCHED_APPS_FILE, CACHE_TTL, MANUAL_COOLDOWN,
     CLIENT_ID, CLIENT_SECRET, USER_AGENT, PROXY_PAC,
@@ -21,6 +22,41 @@ from launcher_paths import (
     get_app_binary, get_ide_binary, find_app_icon, get_proxy_script_path,
     get_root_ca_path, get_certificate_spki_fingerprint
 )
+try:
+    from launcher import launcher_db
+except ImportError:
+    import launcher_db
+
+_DEFAULT_CONFIG_DIR = CONFIG_DIR
+_DEFAULT_DB_FILE = DB_FILE
+_DEFAULT_PROFILES_BASE_DIR = PROFILES_BASE_DIR
+
+
+def _resolve_profiles_base_dir(cfg_dir: str) -> str:
+    if PROFILES_BASE_DIR != _DEFAULT_PROFILES_BASE_DIR:
+        return PROFILES_BASE_DIR
+    if CONFIG_DIR != _DEFAULT_CONFIG_DIR or DB_FILE != _DEFAULT_DB_FILE:
+        return os.path.join(cfg_dir, "profiles")
+    return PROFILES_BASE_DIR
+
+
+def resolve_storage_context() -> tuple[str, str, dict]:
+    """Resolve active config directory, SQLite DB path, and legacy JSON paths (supporting test monkeypatching)."""
+    cfg_dir = CONFIG_DIR
+    if DB_FILE != _DEFAULT_DB_FILE:
+        db_path = DB_FILE
+        cfg_dir = os.path.dirname(os.path.abspath(db_path)) or cfg_dir
+    elif CONFIG_DIR != _DEFAULT_CONFIG_DIR:
+        db_path = os.path.join(CONFIG_DIR, "antigravity.db")
+    else:
+        db_path = _DEFAULT_DB_FILE
+    legacy = {
+        "accounts": ACCOUNTS_FILE,
+        "profiles": PROFILES_FILE,
+        "token_metrics": os.path.join(cfg_dir, "token_metrics.json"),
+        "rotator_state": os.path.join(cfg_dir, "rotator_state.json"),
+    }
+    return cfg_dir, db_path, legacy
 
 def slugify(text: str) -> str:
     text = text.lower().strip()
@@ -61,7 +97,7 @@ def _secure_write(path: str, content: dict) -> None:
         except Exception:
             pass
 
-    tmp_path = f"{path}.{os.getpid()}.tmp"
+    tmp_path = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
     with open(tmp_path, "w", encoding="utf-8") as f:
         f.write(payload)
         f.flush()
@@ -110,14 +146,15 @@ def _default_profiles_data() -> dict:
         "profiles": []
     }
 
-def _resolve_profile_data_dir(email: str) -> str:
-    underscore_dir = os.path.join(PROFILES_BASE_DIR, re.sub(r"[^a-zA-Z0-9_-]", "_", email))
+def _resolve_profile_data_dir(email: str, profiles_base_dir: str = "") -> str:
+    base = profiles_base_dir or PROFILES_BASE_DIR
+    underscore_dir = os.path.join(base, re.sub(r"[^a-zA-Z0-9_-]", "_", email))
     if os.path.exists(underscore_dir):
         return underscore_dir
-    return os.path.join(PROFILES_BASE_DIR, slugify(email))
+    return os.path.join(base, slugify(email))
 
 
-def _rebuild_profiles_from_accounts(accounts: list) -> list:
+def _rebuild_profiles_from_accounts(accounts: list, profiles_base_dir: str = "") -> list:
     """Khôi phục danh sách profile từ accounts.json khi profiles.json bị mất danh sách."""
     rebuilt = []
     seen = set()
@@ -134,7 +171,7 @@ def _rebuild_profiles_from_accounts(accounts: list) -> list:
             "id": acc_id or f"acc_{len(rebuilt) + 1}",
             "name": acc.get("name") or email or f"Account {len(rebuilt) + 1}",
             "email": email,
-            "data_dir": _resolve_profile_data_dir(email or acc_id),
+            "data_dir": _resolve_profile_data_dir(email or acc_id, profiles_base_dir=profiles_base_dir),
             "enabled": acc.get("enabled", True) is not False,
             "order": len(rebuilt) + 1
         })
@@ -142,33 +179,31 @@ def _rebuild_profiles_from_accounts(accounts: list) -> list:
 
 
 def load_data() -> dict:
-    os.makedirs(CONFIG_DIR, exist_ok=True)
-    os.makedirs(PROFILES_BASE_DIR, exist_ok=True)
-    data = _read_json_with_backup(PROFILES_FILE)
-    if data is None:
-        default_data = _default_profiles_data()
-        accs = load_accounts()
-        if accs:
-            default_data["profiles"] = _rebuild_profiles_from_accounts(accs)
-            _secure_write(PROFILES_FILE, default_data)
-        elif not os.path.exists(PROFILES_FILE):
-            _secure_write(PROFILES_FILE, default_data)
-        return default_data
+    cfg_dir, db_path, legacy = resolve_storage_context()
+    profiles_base = _resolve_profiles_base_dir(cfg_dir)
+    os.makedirs(cfg_dir, exist_ok=True)
+    os.makedirs(profiles_base, exist_ok=True)
+    data = launcher_db.load_app_data(db_path=db_path, config_dir=cfg_dir, legacy_paths=legacy)
+    is_empty_settings = not data.get("settings")
 
     data.setdefault("settings", {})
+    data["settings"].setdefault("use_proxy", True)
     data["settings"].setdefault("requests_per_account", 1)
     data["settings"].setdefault("round_robin_enabled", True)
     data["settings"].setdefault("language", "vi")
     data["settings"].setdefault("app_binary", APP_BINARY)
     data["settings"].setdefault("ide_binary", find_ide_binary())
     data["settings"].setdefault("log_retention_days", 30)
+
     profiles = data.get("profiles", [])
+    dirty = is_empty_settings
     if not profiles:
         accs = load_accounts()
         if accs:
-            profiles = _rebuild_profiles_from_accounts(accs)
+            profiles = _rebuild_profiles_from_accounts(accs, profiles_base_dir=profiles_base)
             data["profiles"] = profiles
-            _secure_write(PROFILES_FILE, data)
+            dirty = True
+
     for idx, p in enumerate(profiles):
         if "order" not in p or not isinstance(p["order"], int):
             p["order"] = idx + 1
@@ -176,42 +211,41 @@ def load_data() -> dict:
     for idx, p in enumerate(profiles):
         p["order"] = idx + 1
     data["profiles"] = profiles
+    if dirty:
+        save_data(data, allow_empty_profiles=not bool(profiles))
     return data
 
 
 def save_data(data: dict, allow_empty_profiles: bool = False) -> None:
     if not isinstance(data, dict):
         return
+    cfg_dir, db_path, legacy = resolve_storage_context()
     payload = dict(data)
-    settings = dict(payload.get("settings") or {})
-    payload["settings"] = settings
-    if not allow_empty_profiles and not payload.get("profiles"):
-        existing = _read_json_with_backup(PROFILES_FILE)
-        if isinstance(existing, dict):
-            if existing.get("profiles"):
-                payload["profiles"] = existing["profiles"]
-            existing_rules = (existing.get("settings") or {}).get("model_rules")
-            if "model_rules" not in settings and existing_rules:
-                settings["model_rules"] = existing_rules
-    _secure_write(PROFILES_FILE, payload)
+    payload["settings"] = dict(payload.get("settings") or {})
+    launcher_db.save_app_data(
+        payload,
+        allow_empty_profiles=allow_empty_profiles,
+        db_path=db_path,
+        config_dir=cfg_dir,
+        legacy_paths=legacy,
+    )
 
 
 def update_settings_fields(updates: dict) -> dict:
-    """Cập nhật có chọn lọc các khóa trong settings dựa trên dữ liệu mới nhất trên đĩa."""
-    data = load_data()
-    data.setdefault("settings", {}).update(updates or {})
-    save_data(data)
-    return data
+    """Selectively update specified settings keys directly in SQLite."""
+    cfg_dir, db_path, _ = resolve_storage_context()
+    launcher_db.update_settings_fields(updates or {}, db_path=db_path, config_dir=cfg_dir)
+    return load_data()
+
 
 def load_accounts() -> list:
-    parsed = _read_json_with_backup(ACCOUNTS_FILE)
-    if not parsed:
-        return []
-    raw_accs = parsed.get("accounts", [])
-    return [a for a in raw_accs if isinstance(a, dict)]
+    cfg_dir, db_path, legacy = resolve_storage_context()
+    return launcher_db.load_all_accounts(db_path=db_path, config_dir=cfg_dir, legacy_paths=legacy)
+
 
 def save_accounts(accounts: list) -> None:
-    _secure_write(ACCOUNTS_FILE, {"accounts": accounts})
+    cfg_dir, db_path, legacy = resolve_storage_context()
+    launcher_db.save_all_accounts(accounts, db_path=db_path, config_dir=cfg_dir, legacy_paths=legacy)
 
 def delete_account_completely(profile: dict) -> dict:
     """Xóa triệt để profile, token và thư mục dữ liệu trên đĩa."""
@@ -219,20 +253,19 @@ def delete_account_completely(profile: dict) -> dict:
     sel_email = (profile.get("email") or "").lower()
     data_dir = profile.get("data_dir")
 
+    def _matches_target(item: dict) -> bool:
+        item_id = item.get("id")
+        item_email = (item.get("email") or "").lower()
+        return (bool(sel_id) and item_id == sel_id) or (bool(sel_email) and item_email == sel_email)
+
     data = load_data()
-    data["profiles"] = [
-        p for p in data.get("profiles", [])
-        if p.get("id") != sel_id and (p.get("email") or "").lower() != sel_email
-    ]
+    data["profiles"] = [p for p in data.get("profiles", []) if not _matches_target(p)]
     for idx, p in enumerate(data.get("profiles", [])):
         p["order"] = idx + 1
     save_data(data, allow_empty_profiles=True)
 
     all_accs = load_accounts()
-    filtered_accs = [
-        a for a in all_accs
-        if a.get("id") != sel_id and (a.get("email") or "").lower() != sel_email
-    ]
+    filtered_accs = [a for a in all_accs if not _matches_target(a)]
     save_accounts(filtered_accs)
 
     if data_dir and os.path.exists(data_dir) and os.path.isdir(data_dir):

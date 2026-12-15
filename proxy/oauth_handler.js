@@ -1,4 +1,20 @@
 const fs = require("node:fs");
+const path = require("node:path");
+const { getDb } = require("./db");
+
+function isAllowedControlRequest(req, proxyPort = 20130) {
+  const headers = req?.headers || {};
+  if (headers["x-antigravity-control"] !== "1") return false;
+  const origin = String(headers.origin || "").trim().toLowerCase();
+  if (origin && origin !== `http://127.0.0.1:${proxyPort}` && origin !== `http://localhost:${proxyPort}`) {
+    return false;
+  }
+  const fetchSite = String(headers["sec-fetch-site"] || "").trim().toLowerCase();
+  if (fetchSite && fetchSite !== "same-origin" && fetchSite !== "none") {
+    return false;
+  }
+  return true;
+}
 const {
   generatePkceChallenge,
   buildGoogleAuthUrl,
@@ -39,8 +55,13 @@ const OAUTH_I18N = {
   }
 };
 
-function resolveLang(preferredLang, profilesFile) {
+function resolveLang(preferredLang, profilesFile, dbFile = null, configDir = null) {
   let lang = preferredLang;
+  if (!lang && dbFile) {
+    try {
+      lang = getDb(dbFile, configDir || path.dirname(dbFile)).getSetting("language", null);
+    } catch (_) {}
+  }
   if (!lang && profilesFile && fs.existsSync(profilesFile)) {
     try {
       const parsed = JSON.parse(fs.readFileSync(profilesFile, "utf8"));
@@ -138,10 +159,19 @@ async function handleOAuthRoute(req, res, context) {
     const url = new URL(req.url, `http://${req.headers.host || "127.0.0.1"}`);
 
     if (url.pathname === "/_oauth/start") {
+      if (!isAllowedControlRequest(req, context.proxyPort)) {
+        res.writeHead(403, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ success: false, error: "Forbidden" }));
+        return true;
+      }
       const { codeVerifier, codeChallenge, state } = generatePkceChallenge();
       const redirectUri = `http://localhost:${context.proxyPort}/oauth/callback`;
       const authUrl = buildGoogleAuthUrl(context.config, codeChallenge, state, redirectUri);
-      const lang = resolveLang(url.searchParams.get("lang"), context.profilesFile);
+      const lang = resolveLang(url.searchParams.get("lang"), context.profilesFile, context.config?.DB_FILE, context.config?.CONFIG_DIR);
+      if (pendingSessions.size >= 100) {
+        const oldestKey = pendingSessions.keys().next().value;
+        if (oldestKey) pendingSessions.delete(oldestKey);
+      }
 
       pendingSessions.set(state, { codeVerifier, redirectUri, lang, createdAt: Date.now() });
 
@@ -155,7 +185,7 @@ async function handleOAuthRoute(req, res, context) {
       const state = url.searchParams.get("state");
       const error = url.searchParams.get("error");
       const session = state ? pendingSessions.get(state) : null;
-      const lang = resolveLang(session?.lang, context.profilesFile);
+      const lang = resolveLang(session?.lang, context.profilesFile, context.config?.DB_FILE, context.config?.CONFIG_DIR);
       const copy = OAUTH_I18N[lang];
 
       if (error) {
@@ -188,7 +218,9 @@ async function handleOAuthRoute(req, res, context) {
           {
             accountsFile: context.config.ACCOUNTS_FILE,
             profilesFile: context.profilesFile,
-            profilesBaseDir: context.profilesBaseDir
+            profilesBaseDir: context.profilesBaseDir,
+            dbFile: context.config.DB_FILE,
+            configDir: context.config.CONFIG_DIR
           }
         );
 
@@ -223,10 +255,38 @@ async function handleOAuthRoute(req, res, context) {
     }
 
     if (url.pathname === "/_oauth/manual" && req.method === "POST") {
-      let body = "";
-      req.on("data", (chunk) => { body += chunk; });
+      if (!isAllowedControlRequest(req, context.proxyPort)) {
+        res.writeHead(403, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ success: false, error: "Forbidden" }));
+        return true;
+      }
+      const MAX_MANUAL_BODY_BYTES = 64 * 1024;
+      const chunks = [];
+      let totalBytes = 0;
+      let abortedTooLarge = false;
+      req.on("error", () => {
+        if (!res.writableEnded && !res.destroyed) res.destroy();
+      });
+      req.on("data", (chunk) => {
+        if (abortedTooLarge) return;
+        const bufChunk = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk || ""), "utf8");
+        totalBytes += bufChunk.length;
+        if (totalBytes > MAX_MANUAL_BODY_BYTES) {
+          abortedTooLarge = true;
+          chunks.length = 0;
+          if (!res.headersSent && !res.destroyed && !res.closed) {
+            res.writeHead(413, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ success: false, error: "Payload Too Large" }));
+          }
+          if (typeof req.destroy === "function") req.destroy();
+          return;
+        }
+        chunks.push(bufChunk);
+      });
       req.on("end", async () => {
+        if (abortedTooLarge) return;
         try {
+          const body = Buffer.concat(chunks).toString("utf8");
           const payload = JSON.parse(body || "{}");
           let code = payload.code;
           let state = payload.state;
@@ -237,12 +297,18 @@ async function handleOAuthRoute(req, res, context) {
             state = parsed.searchParams.get("state") || state;
           }
 
-          const session = pendingSessions.get(state) || Array.from(pendingSessions.values())[0];
+          let sessionKey = state && pendingSessions.has(state) ? state : null;
+          let session = sessionKey ? pendingSessions.get(sessionKey) : null;
+          if (!session) {
+            const first = pendingSessions.entries().next().value;
+            if (first) [sessionKey, session] = first;
+          }
           if (!session || !code) {
             res.writeHead(400, { "Content-Type": "application/json" });
             res.end(JSON.stringify({ success: false, error: "Invalid code or session" }));
             return;
           }
+          if (sessionKey) pendingSessions.delete(sessionKey);
 
           const tokens = await exchangeAuthCode(code, session.codeVerifier, session.redirectUri, context.config);
           const userInfo = await fetchUserInfo(tokens.accessToken);
@@ -253,7 +319,9 @@ async function handleOAuthRoute(req, res, context) {
             {
               accountsFile: context.config.ACCOUNTS_FILE,
               profilesFile: context.profilesFile,
-              profilesBaseDir: context.profilesBaseDir
+              profilesBaseDir: context.profilesBaseDir,
+              dbFile: context.config.DB_FILE,
+              configDir: context.config.CONFIG_DIR
             }
           );
 
@@ -273,6 +341,7 @@ async function handleOAuthRoute(req, res, context) {
 
 module.exports = {
   handleOAuthRoute,
+  isAllowedControlRequest,
   renderHtml,
   resolveLang
 };

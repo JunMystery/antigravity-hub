@@ -205,8 +205,9 @@ def install_root_ca() -> bool:
                     installed_any = True
                     print("[OK] Installed Root CA into /usr/local/share/ca-certificates.")
                 else:
-                    cmd = f"sudo cp '{ROOT_CA}' '{target}' && sudo update-ca-certificates"
-                    subprocess.run(cmd, shell=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    cp_res = subprocess.run(["sudo", "cp", ROOT_CA, target], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    if cp_res.returncode == 0:
+                        subprocess.run(["sudo", "update-ca-certificates"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                     if os.path.exists(target):
                         installed_any = True
                         print("[OK] Installed Root CA via sudo update-ca-certificates.")

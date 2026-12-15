@@ -12,7 +12,8 @@ from PyQt6.QtWidgets import (
 )
 from PyQt6.QtCore import Qt
 
-from launcher_storage import CONFIG_DIR
+from launcher_storage import CONFIG_DIR, resolve_storage_context
+import launcher_db
 from launcher_i18n import tr
 from launcher_theme import get_palette
 from launcher_proxy import is_proxy_running
@@ -178,8 +179,17 @@ class DashboardView(QWidget):
         self.set_account_options(options, selected_key)
         return deactive_map
 
+    def _resolve_turn_display(self, model_routed: str, rule_strategy: str, is_pinned: bool, cur_req: int, max_req: int):
+        if model_routed:
+            if rule_strategy == "priority":
+                return "—", tr("dashboard.turn_priority")
+            return f"{cur_req}/{max_req}", tr("dashboard.turn_rr")
+        if is_pinned:
+            return "∞", tr("dashboard.turn_continuous")
+        return f"{cur_req}/{max_req}", tr("dashboard.turn_rr")
+
     def update_dashboard(self):
-        """Cập nhật dữ liệu từ live_status.json và proxy.log lên Dashboard."""
+        """Update Dashboard widgets from live_status.json and SQLite storage."""
         p = get_palette()
         status_lbl = tr("monitor.col_status") or "Trạng thái"
         acc_lbl = tr("monitor.col_acc") or "Tài khoản"
@@ -203,10 +213,10 @@ class DashboardView(QWidget):
                         persisted_pinned = ""
                 except Exception:
                     pass
-            elif os.path.exists(ROTATOR_STATE_FILE):
+            elif os.path.exists(resolve_storage_context()[1]):
                 try:
-                    with open(ROTATOR_STATE_FILE, "r", encoding="utf-8") as f:
-                        st = json.load(f)
+                    cfg_dir, db_path, _ = resolve_storage_context()
+                    st = launcher_db.load_rotator_state(db_path=db_path, config_dir=cfg_dir) or {}
                     persisted_paused = bool(st.get("rotation_paused", False))
                     persisted_pinned = st.get("pinned_account_email", "") or ""
                 except Exception:
@@ -243,20 +253,7 @@ class DashboardView(QWidget):
 
                 deactive_map = self._sync_account_selector(pinned_email, is_pinned)
                 is_deactive = deactive_map.get((pinned_email or acc).lower(), False)
-
-                if model_routed:
-                    if rule_strategy == "priority":
-                        turn_str = "—"
-                        turn_sub = tr("dashboard.turn_priority")
-                    else:
-                        turn_str = f"{cur_req}/{max_req}"
-                        turn_sub = tr("dashboard.turn_rr")
-                elif is_pinned:
-                    turn_str = "∞"
-                    turn_sub = tr("dashboard.turn_continuous")
-                else:
-                    turn_str = f"{cur_req}/{max_req}"
-                    turn_sub = tr("dashboard.turn_rr")
+                turn_str, turn_sub = self._resolve_turn_display(model_routed, rule_strategy, is_pinned, cur_req, max_req)
 
                 if is_paused:
                     acc_sub = (

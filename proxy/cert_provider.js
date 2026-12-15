@@ -1,6 +1,14 @@
+const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const forge = require("node-forge");
+
+function generateSerialNumber() {
+  const bytes = crypto.randomBytes(16);
+  bytes[0] &= 0x7f;
+  if (bytes[0] === 0) bytes[0] = 0x01;
+  return bytes.toString("hex");
+}
 
 /**
  * Tự động sinh chứng chỉ Root CA nội bộ (ca.crt, ca.key) nếu chưa tồn tại.
@@ -22,7 +30,7 @@ function ensureRootCertificate(certsDir) {
   const keys = forge.pki.rsa.generateKeyPair(2048);
   const cert = forge.pki.createCertificate();
   cert.publicKey = keys.publicKey;
-  cert.serialNumber = String(Date.now());
+  cert.serialNumber = generateSerialNumber();
   cert.validity.notBefore = new Date(Date.now() - 24 * 3600 * 1000);
   cert.validity.notAfter = new Date(Date.now() + 10 * 365 * 24 * 3600 * 1000);
 
@@ -63,7 +71,7 @@ function createLeafCertificate(certsDir) {
   const keys = forge.pki.rsa.generateKeyPair(2048);
   const cert = forge.pki.createCertificate();
   cert.publicKey = keys.publicKey;
-  cert.serialNumber = String(Date.now());
+  cert.serialNumber = generateSerialNumber();
   cert.validity.notBefore = new Date(Date.now() - 24 * 3600 * 1000);
   cert.validity.notAfter = new Date(Date.now() + 365 * 24 * 3600 * 1000);
 

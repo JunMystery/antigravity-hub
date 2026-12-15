@@ -105,13 +105,13 @@ class TestModelRuleDetailViewAndSort(unittest.TestCase):
         })
         self.assertEqual(extracted, ["Alpha-1", "claude-sonnet", "zeta-pro"])
 
+        import launcher_log_manager as lm
         with tempfile.TemporaryDirectory() as tmp_dir:
-            log_file = os.path.join(tmp_dir, "proxy.log")
-            with open(log_file, "w", encoding="utf-8") as f:
-                f.write("[10:00:01] [MAIN] POST [MODEL: zeta-2] /v1\n")
-                f.write("[10:00:02] [MAIN] POST [MODEL: alpha-1] /v1\n")
-                f.write("[10:00:03] [MAIN] POST [MODEL: Beta-9] /v1\n")
-            with patch("launcher_model_discovery.get_log_path", return_value=log_file):
+            db_path = os.path.join(tmp_dir, "antigravity.db")
+            with patch.object(lm, "DB_FILE", db_path):
+                lm.insert_log(kind="request", tag="MAIN", model="zeta-2")
+                lm.insert_log(kind="request", tag="MAIN", model="alpha-1")
+                lm.insert_log(kind="request", tag="MAIN", model="Beta-9")
                 self.assertEqual(discover_models_from_logs(), ["alpha-1", "Beta-9", "zeta-2"])
 
         sel = MultiModelSelector(initial_patterns=["zeta-model"])

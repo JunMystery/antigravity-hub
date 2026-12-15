@@ -40,15 +40,15 @@ if errorlevel 1 (
 
 where node >nul 2>&1
 if errorlevel 1 (
-    echo [ERROR] Node.js 18+ was not found in PATH.
+    echo [ERROR] Node.js 22.5+ was not found in PATH.
     echo         Install Node.js LTS from https://nodejs.org/
     call :finish 1
     exit /b 1
 )
 
-node -e "const m=parseInt(process.versions.node.split('.')[0],10); process.exit(m>=18?0:1)" >nul 2>&1
+node -e "const [maj,min]=process.versions.node.split('.').map(Number); process.exit((maj>22 || (maj===22 && min>=5))?0:1)" >nul 2>&1
 if errorlevel 1 (
-    echo [ERROR] Node.js 18 or newer is required.
+    echo [ERROR] Node.js 22.5 or newer is required for built-in node:sqlite.
     node --version 2>nul
     call :finish 1
     exit /b 1

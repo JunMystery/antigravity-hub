@@ -9,12 +9,20 @@ token_metrics.json
 .master_key*
 *.pid
 *.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
 *.db
+*.db-wal
+*.db-shm
 *.zip
 *.tar.gz
 *.tgz
 backup_manifest.json
 *.bak
+legacy_json_backup/
 
 # Thư mục cấu hình và dữ liệu profiles
 Antigravity-Profiles/

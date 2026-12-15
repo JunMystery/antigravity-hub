@@ -4,6 +4,8 @@
  * Track 2: Subagent Round Robin Allocation (Moi Subagent moi bat buoc nhan 1 account moi).
  */
 
+const { decodeRequestBody } = require("./chat_payload_helper");
+
 const SUBAGENT_IDLE_TIMEOUT_MS = 60 * 1000; // 60s idle timeout sau khi subagent xong viec
 const MAIN_SESSION_TTL_MS = 30 * 60 * 1000; // 30m TTL cho main session
 
@@ -26,16 +28,14 @@ class SessionAffinityManager {
     if (headerKey) return String(headerKey);
 
     // 2. Kiem tra JSON Payload (Antigravity luu conversationId trong metadata)
-    if (bodyBuffer && bodyBuffer.length > 0) {
-      try {
-        const json = JSON.parse(bodyBuffer.toString("utf8"));
-        if (json.conversationId) return String(json.conversationId);
-        if (json.sessionId) return String(json.sessionId);
-        if (json.metadata && typeof json.metadata === "object") {
-          if (json.metadata.conversationId) return String(json.metadata.conversationId);
-          if (json.metadata.sessionId) return String(json.metadata.sessionId);
-        }
-      } catch (_) {}
+    const { json } = decodeRequestBody(bodyBuffer, headers);
+    if (json && typeof json === "object") {
+      if (json.conversationId) return String(json.conversationId);
+      if (json.sessionId) return String(json.sessionId);
+      if (json.metadata && typeof json.metadata === "object") {
+        if (json.metadata.conversationId) return String(json.metadata.conversationId);
+        if (json.metadata.sessionId) return String(json.metadata.sessionId);
+      }
     }
 
     // Khong su dung x-client-request-id lam session ID vi moi HTTP request co mot request ID rieng biet
@@ -118,6 +118,11 @@ class SessionAffinityManager {
     this.subagentTotalRequests++;
     const email = (selectedAcc.email || selectedAcc.name || "").toLowerCase();
     if (sessionId) {
+      this.subagentMap.delete(sessionId);
+      if (this.subagentMap.size >= 500) {
+        const oldestKey = this.subagentMap.keys().next().value;
+        if (oldestKey) this.subagentMap.delete(oldestKey);
+      }
       this.subagentMap.set(sessionId, { email, lastUsed: now, requestCount: 1 });
     }
 
@@ -136,6 +141,11 @@ class SessionAffinityManager {
     this.subagentIndex = (this.subagentIndex + 1) % total;
     const newAcc = accounts[this.subagentIndex];
     if (sessionId && newAcc) {
+      this.subagentMap.delete(sessionId);
+      if (this.subagentMap.size >= 500) {
+        const oldestKey = this.subagentMap.keys().next().value;
+        if (oldestKey) this.subagentMap.delete(oldestKey);
+      }
       this.subagentMap.set(sessionId, {
         email: (newAcc.email || newAcc.name || "").toLowerCase(),
         lastUsed: now,

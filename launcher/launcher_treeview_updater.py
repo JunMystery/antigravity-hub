@@ -110,6 +110,16 @@ def update_row_quota_display(win, profile_id, q5_val, q5_text, q5_valid, qw_val,
                 btn.setEnabled(True)
             break
 
+def _reload_running_proxy(win) -> None:
+    try:
+        from launcher_proxy import is_proxy_running
+        from launcher_monitor import send_proxy_cmd
+        if is_proxy_running():
+            send_proxy_cmd(win, "reload")
+    except Exception:
+        pass
+
+
 def move_profile_step(win, pid: str, delta: int, populate_fn=None):
     """Di chuyển tài khoản lên hoặc xuống 1 nấc (swap với phần tử liền kề)."""
     profiles = win.data.get("profiles", [])
@@ -122,6 +132,7 @@ def move_profile_step(win, pid: str, delta: int, populate_fn=None):
         for i, p in enumerate(profiles):
             p["order"] = i + 1
         save_data(win.data)
+        _reload_running_proxy(win)
         if populate_fn:
             populate_fn(win, select_id=pid)
     finally:
@@ -140,6 +151,7 @@ def reorder_profile_to(win, pid: str, new_val: int, populate_fn=None):
         for idx, p in enumerate(profiles):
             p["order"] = idx + 1
         save_data(win.data)
+        _reload_running_proxy(win)
         if populate_fn:
             populate_fn(win, select_id=pid)
     finally:

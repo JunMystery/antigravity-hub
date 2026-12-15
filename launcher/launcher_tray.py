@@ -217,6 +217,8 @@ def clean_exit(win, event=None):
     if event:
         event.accept()
     else:
-        stop_all_launched_apps()
-        stop_proxy()
+        if not getattr(win, "_cleanup_done", False):
+            win._cleanup_done = True
+            stop_all_launched_apps()
+            stop_proxy()
         QApplication.quit()

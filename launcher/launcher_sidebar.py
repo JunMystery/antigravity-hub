@@ -19,6 +19,18 @@ from launcher_theme import THEME_MODES, get_active_theme, get_theme_mode
 from launcher_widget import NavButton
 
 
+def _get_app_version() -> str:
+    try:
+        from launcher import __version__
+        return __version__
+    except ImportError:
+        try:
+            from __init__ import __version__
+            return __version__
+        except ImportError:
+            return "0.2.4"
+
+
 def _make_launch_btn(obj_name: str, label: str, icon_path: str, tooltip: str, slot) -> QPushButton:
     btn = QPushButton(label)
     btn.setObjectName(obj_name)
@@ -116,7 +128,7 @@ class SidebarNav(QWidget):
         layout.addWidget(self.combo_lang)
 
         layout.addSpacing(4)
-        self.lbl_footer = QLabel("v0.2.3 • JunMystery")
+        self.lbl_footer = QLabel(f"v{_get_app_version()} • JunMystery")
         self.lbl_footer.setObjectName("sidebar_footer")
         self.lbl_footer.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self.lbl_footer)

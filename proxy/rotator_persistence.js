@@ -5,9 +5,26 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
+const { getDb } = require("./db");
 
-function saveRotatorState(stateFilePath, stateData) {
-  if (!stateFilePath || !stateData) return false;
+function saveRotatorState(stateTarget, stateData) {
+  if (!stateTarget || !stateData) return false;
+  if (typeof stateTarget === "string" && stateTarget.endsWith(".db")) {
+    try {
+      return getDb(stateTarget, path.dirname(stateTarget)).saveRotatorState(stateData);
+    } catch (_) {
+      return false;
+    }
+  }
+  const stateFilePath = typeof stateTarget === "object" ? stateTarget.ROTATOR_STATE_FILE : stateTarget;
+  if (typeof stateTarget === "object" && stateTarget.DB_FILE) {
+    try {
+      return getDb(stateTarget.DB_FILE, stateTarget.CONFIG_DIR || path.dirname(stateTarget.DB_FILE)).saveRotatorState(stateData);
+    } catch (_) {
+      return false;
+    }
+  }
+  if (!stateFilePath) return false;
   const dir = path.dirname(stateFilePath);
   if (!fs.existsSync(dir)) {
     try {
@@ -32,8 +49,12 @@ function saveRotatorState(stateFilePath, stateData) {
   }
 }
 
-async function saveRotatorStateAsync(stateFilePath, stateData) {
-  if (!stateFilePath || !stateData) return false;
+async function saveRotatorStateAsync(stateTarget, stateData) {
+  if (!stateTarget || !stateData) return false;
+  if ((typeof stateTarget === "string" && stateTarget.endsWith(".db")) || (typeof stateTarget === "object" && stateTarget.DB_FILE)) {
+    return saveRotatorState(stateTarget, stateData);
+  }
+  const stateFilePath = stateTarget;
   const dir = path.dirname(stateFilePath);
   try {
     await fs.promises.mkdir(dir, { recursive: true });
@@ -56,7 +77,25 @@ async function saveRotatorStateAsync(stateFilePath, stateData) {
   }
 }
 
-function restoreRotatorState(stateFilePath) {
+function restoreRotatorState(stateTarget) {
+  if (!stateTarget) return null;
+  if (typeof stateTarget === "object" && stateTarget.DB_FILE) {
+    try {
+      return getDb(stateTarget.DB_FILE, stateTarget.CONFIG_DIR || path.dirname(stateTarget.DB_FILE), {
+        rotator_state: stateTarget.ROTATOR_STATE_FILE
+      }).getRotatorState();
+    } catch (_) {
+      return null;
+    }
+  }
+  if (typeof stateTarget === "string" && stateTarget.endsWith(".db")) {
+    try {
+      return getDb(stateTarget, path.dirname(stateTarget)).getRotatorState();
+    } catch (_) {
+      return null;
+    }
+  }
+  const stateFilePath = stateTarget;
   if (!stateFilePath || !fs.existsSync(stateFilePath)) return null;
   try {
     const raw = fs.readFileSync(stateFilePath, "utf8");

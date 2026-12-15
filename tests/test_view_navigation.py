@@ -275,7 +275,7 @@ class TestViewNavigation(unittest.TestCase):
         self.assertIsInstance(logs_view.table.itemDelegateForColumn(3), TokenInOutDelegate)
         self.assertIsNotNone(logs_view.txt_search)
         self.assertIsNotNone(logs_view.btn_refresh)
-        self.assertIsNotNone(logs_view.btn_open_file)
+        self.assertFalse(hasattr(logs_view, "btn_open_file"))
         self.assertIsNotNone(logs_view.btn_copy)
         self.assertIsNotNone(logs_view.btn_clear)
 

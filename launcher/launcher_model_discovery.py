@@ -11,7 +11,7 @@ import urllib.parse
 from typing import List, Dict, Any
 
 from launcher_storage import load_accounts, CLIENT_ID, CLIENT_SECRET, USER_AGENT
-from launcher_log_manager import get_log_path, read_tail_lines
+from launcher_log_manager import fetch_distinct_models
 from launcher_quota_fetcher import get_ssl_context
 
 
@@ -67,25 +67,11 @@ def collect_available_accounts(win_data: dict) -> List[Dict[str, Any]]:
 
 
 def discover_models_from_logs(max_lines: int = 2000) -> List[str]:
-    """Quét tệp proxy.log để lấy danh sách model đã từng đi qua Proxy (mới nhất trước)."""
-    log_path = get_log_path()
-    if not os.path.exists(log_path):
-        return []
-    models = []
-    seen = set()
+    """Query distinct AI models recorded in SQLite logs."""
     try:
-        lines = read_tail_lines(log_path, max_lines=max_lines)
-        for line in reversed(lines):
-            m = re.search(r"\[MODEL:\s*([^\]]+)\]", line)
-            if m:
-                name = m.group(1).strip()
-                key = name.lower()
-                if name and key not in seen:
-                    seen.add(key)
-                    models.append(name)
+        return fetch_distinct_models(limit=max_lines)
     except Exception:
-        pass
-    return sorted(models, key=str.lower)
+        return []
 
 
 def _refresh_access_token(acc: dict, ssl_ctx) -> str:

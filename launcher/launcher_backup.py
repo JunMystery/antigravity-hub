@@ -19,7 +19,8 @@ from launcher_i18n import tr
 from launcher_theme import set_semantic_text, refresh_semantic_label
 from launcher_storage import (
     CONFIG_DIR, ACCOUNTS_FILE, PROFILES_FILE, PROFILES_BASE_DIR,
-    find_app_binary, find_ide_binary, load_data, save_data, _secure_write
+    find_app_binary, find_ide_binary, load_data, save_data,
+    load_accounts, save_accounts
 )
 
 _WIN_DRIVE_RE = re.compile(r"^[A-Za-z]:[\\/]")
@@ -55,14 +56,18 @@ def _remap_profile_data_dir(profile: dict) -> bool:
     is_posix_path = cur_dir.startswith("/")
     cross_os = (sys.platform == "win32" and is_posix_path) or (sys.platform != "win32" and is_win_path)
 
-    foreign_profiles_dir = False
-    if cur_dir and "antigravity-profiles" in cur_dir.lower():
-        norm_cur = os.path.normcase(os.path.normpath(cur_dir))
-        norm_base = os.path.normcase(os.path.normpath(PROFILES_BASE_DIR))
-        if not norm_cur.startswith(norm_base):
-            foreign_profiles_dir = True
+    inside_profiles_dir = False
+    if cur_dir and not cross_os:
+        try:
+            norm_cur = os.path.normcase(os.path.abspath(cur_dir))
+            norm_base = os.path.normcase(os.path.abspath(PROFILES_BASE_DIR))
+            inside_profiles_dir = (
+                os.path.commonpath([norm_base, norm_cur]) == norm_base and norm_cur != norm_base
+            )
+        except (ValueError, OSError):
+            inside_profiles_dir = False
 
-    if not cur_dir or cross_os or foreign_profiles_dir:
+    if not cur_dir or cross_os or not inside_profiles_dir:
         profile["data_dir"] = target_dir
         return True
     return False
@@ -81,7 +86,7 @@ def _sanitize_restored_settings(restored_settings: dict, local_settings: dict) -
 
 
 def create_backup(output_path=None) -> tuple[bool, str]:
-    """Tạo file zip sao lưu dạng thuần (plain JSON) chứa accounts.json và profiles.json."""
+    """Create a plain JSON zip backup exported from SQLite (accounts + profiles/settings)."""
     try:
         os.makedirs(CONFIG_DIR, exist_ok=True)
         if not output_path:
@@ -91,14 +96,16 @@ def create_backup(output_path=None) -> tuple[bool, str]:
             ts = datetime.now().strftime("%Y%m%d_%H%M%S")
             output_path = os.path.join(output_path, f"antigravity_backup_{ts}.zip")
 
+        accounts_payload = {"accounts": load_accounts()}
+        profiles_payload = load_data()
+
         with zipfile.ZipFile(output_path, "w", zipfile.ZIP_DEFLATED) as zf:
-            if os.path.exists(ACCOUNTS_FILE):
-                zf.write(ACCOUNTS_FILE, arcname="accounts.json")
-            if os.path.exists(PROFILES_FILE):
-                zf.write(PROFILES_FILE, arcname="profiles.json")
+            zf.writestr("accounts.json", json.dumps(accounts_payload, indent=2, ensure_ascii=False))
+            zf.writestr("profiles.json", json.dumps(profiles_payload, indent=2, ensure_ascii=False))
             manifest = {
-                "version": "2.0",
+                "version": "2.1",
                 "app": "antigravity-launcher",
+                "source": "sqlite",
                 "token_format": "plain",
                 "created_at": datetime.now().isoformat()
             }
@@ -109,7 +116,7 @@ def create_backup(output_path=None) -> tuple[bool, str]:
 
 
 def restore_backup(zip_path: str, mode: str = "replace") -> tuple[bool, str]:
-    """Phục hồi cấu hình và tài khoản từ file zip (chế độ: replace hoặc merge)."""
+    """Restore accounts and settings from a portable JSON zip directly into SQLite."""
     if not os.path.exists(zip_path) or not zipfile.is_zipfile(zip_path):
         return False, tr("restore.invalid_zip")
 
@@ -129,17 +136,12 @@ def restore_backup(zip_path: str, mode: str = "replace") -> tuple[bool, str]:
         if _has_legacy_encrypted_tokens(bak_accounts):
             return False, tr("restore.incompatible_encryption")
 
-        local_settings = {}
-        if os.path.exists(PROFILES_FILE):
-            try:
-                with open(PROFILES_FILE, "r", encoding="utf-8") as f:
-                    local_settings = json.load(f).get("settings", {})
-            except Exception:
-                local_settings = {}
+        local_data = load_data()
+        local_settings = dict(local_data.get("settings") or {})
 
         if mode == "replace":
             if "accounts.json" in names:
-                _secure_write(ACCOUNTS_FILE, {"accounts": bak_accounts})
+                save_accounts(bak_accounts)
             if "profiles.json" in names:
                 restored_data = dict(bak_profiles_raw) if isinstance(bak_profiles_raw, dict) else {}
                 for p in restored_data.get("profiles", []):
@@ -148,16 +150,9 @@ def restore_backup(zip_path: str, mode: str = "replace") -> tuple[bool, str]:
                     restored_data["settings"] = _sanitize_restored_settings(
                         restored_data.get("settings", {}), local_settings
                     )
-                _secure_write(PROFILES_FILE, restored_data)
+                save_data(restored_data, allow_empty_profiles=True)
         else:
-            cur_raw_accs = []
-            if os.path.exists(ACCOUNTS_FILE):
-                try:
-                    with open(ACCOUNTS_FILE, "r", encoding="utf-8") as f:
-                        cur_raw_accs = json.load(f).get("accounts", [])
-                except Exception:
-                    cur_raw_accs = []
-
+            cur_raw_accs = load_accounts()
             cur_acc_keys = {(a.get("email") or a.get("id") or "").lower() for a in cur_raw_accs if isinstance(a, dict)}
             for a in bak_accounts:
                 if isinstance(a, dict):
@@ -165,7 +160,7 @@ def restore_backup(zip_path: str, mode: str = "replace") -> tuple[bool, str]:
                     if key and key not in cur_acc_keys:
                         cur_raw_accs.append(a)
                         cur_acc_keys.add(key)
-            _secure_write(ACCOUNTS_FILE, {"accounts": cur_raw_accs})
+            save_accounts(cur_raw_accs)
 
             cur_data = load_data()
             cur_profiles = cur_data.get("profiles", [])
@@ -181,6 +176,29 @@ def restore_backup(zip_path: str, mode: str = "replace") -> tuple[bool, str]:
                         cur_profiles.append(p)
                         cur_prof_keys.add(key)
             cur_data["profiles"] = cur_profiles
+
+            bak_rules = bak_profiles_raw.get("settings", {}).get("model_rules", []) if isinstance(bak_profiles_raw, dict) else []
+            if isinstance(bak_rules, list) and bak_rules:
+                cur_rules = cur_data.setdefault("settings", {}).setdefault("model_rules", [])
+                if not isinstance(cur_rules, list):
+                    cur_rules = []
+                    cur_data["settings"]["model_rules"] = cur_rules
+                seen_ids = {str(r.get("id") or "").lower() for r in cur_rules if isinstance(r, dict) and r.get("id")}
+                seen_sigs = {
+                    (str(r.get("name") or "").lower(), tuple(r.get("patterns") or ([r.get("pattern")] if r.get("pattern") else [])), str(r.get("match_type") or "contains").lower())
+                    for r in cur_rules if isinstance(r, dict)
+                }
+                for r in bak_rules:
+                    if not isinstance(r, dict):
+                        continue
+                    rid = str(r.get("id") or "").lower()
+                    sig = (str(r.get("name") or "").lower(), tuple(r.get("patterns") or ([r.get("pattern")] if r.get("pattern") else [])), str(r.get("match_type") or "contains").lower())
+                    if (rid and rid in seen_ids) or sig in seen_sigs:
+                        continue
+                    cur_rules.append(dict(r))
+                    if rid:
+                        seen_ids.add(rid)
+                    seen_sigs.add(sig)
             save_data(cur_data)
 
         final_data = load_data()
@@ -269,6 +287,18 @@ class BackupSettingsGroup(QGroupBox):
                 pass
             if hasattr(self.win, "_refresh_list"):
                 self.win._refresh_list()
+            if hasattr(self.win, "view_model_rules") and hasattr(self.win.view_model_rules, "refresh_view"):
+                self.win.view_model_rules.refresh_view()
+            if hasattr(self.win, "view_settings"):
+                vs = self.win.view_settings
+                if hasattr(vs, "txt_app"):
+                    vs.txt_app.setText(self.win.data.get("settings", {}).get("app_binary", "") or find_app_binary())
+                if hasattr(vs, "txt_ide"):
+                    vs.txt_ide.setText(self.win.data.get("settings", {}).get("ide_binary", "") or find_ide_binary())
+                if hasattr(vs, "_populate_retention_options"):
+                    vs._populate_retention_options()
+                if hasattr(vs, "grp_tray") and hasattr(vs.grp_tray, "populate"):
+                    vs.grp_tray.populate()
             if hasattr(self.win, "on_refresh_all_quota"):
                 self.win.on_refresh_all_quota()
             QMessageBox.information(self, tr("settings.backup_group"), msg)

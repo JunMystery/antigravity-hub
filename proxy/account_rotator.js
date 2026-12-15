@@ -1,4 +1,6 @@
 const fs = require("node:fs");
+const path = require("node:path");
+const { getDb } = require("./db");
 const { checkProactiveTokenRefresh } = require("./token_manager");
 const { agentPool } = require("./agent_pool");
 const { sessionAffinity } = require("./session_affinity");
@@ -95,7 +97,7 @@ class AccountRotator {
 
     const sessionId = sessionAffinity.extractSessionId(headers, bodyBuffer);
     const isSub = sessionAffinity.isSubagent(reqUrl, host, headers, bodyBuffer, sessionId);
-    const modelName = extractModelName(reqUrl, bodyBuffer);
+    const modelName = extractModelName(reqUrl, bodyBuffer, headers);
     const ruleMatch = allocateForModelRule(modelName, this.modelRules, this.accounts, this.ruleCursors, this.requestsPerAccount);
     if (ruleMatch) {
       this.requestCount++;
@@ -172,8 +174,9 @@ class AccountRotator {
   }
 
   async saveRotatorStateAsync() {
-    if (!this.config?.ROTATOR_STATE_FILE) return;
-    return saveRotatorStateAsync(this.config.ROTATOR_STATE_FILE, this._buildPersistPayload());
+    if (!this.config?.DB_FILE && !this.config?.ROTATOR_STATE_FILE) return;
+    const target = this.config?.DB_FILE ? this.config : this.config.ROTATOR_STATE_FILE;
+    return saveRotatorStateAsync(target, this._buildPersistPayload());
   }
 
   saveRotatorState() {
@@ -181,13 +184,15 @@ class AccountRotator {
       clearTimeout(this._saveTimer);
       this._saveTimer = null;
     }
-    if (!this.config?.ROTATOR_STATE_FILE) return;
-    saveRotatorState(this.config.ROTATOR_STATE_FILE, this._buildPersistPayload());
+    if (!this.config?.DB_FILE && !this.config?.ROTATOR_STATE_FILE) return;
+    const target = this.config?.DB_FILE ? this.config : this.config.ROTATOR_STATE_FILE;
+    saveRotatorState(target, this._buildPersistPayload());
   }
 
   restoreRotatorState() {
-    if (!this.config?.ROTATOR_STATE_FILE) return;
-    const state = restoreRotatorState(this.config.ROTATOR_STATE_FILE);
+    if (!this.config?.DB_FILE && !this.config?.ROTATOR_STATE_FILE) return;
+    const target = this.config?.DB_FILE ? this.config : this.config.ROTATOR_STATE_FILE;
+    const state = restoreRotatorState(target);
     if (!state) return;
     if (typeof state.total_requests === "number") this.requestCount = state.total_requests;
     if (typeof state.rotation_paused === "boolean") this.rotationPaused = state.rotation_paused;
@@ -211,10 +216,30 @@ class AccountRotator {
     const restoredAcc = this.getCurrentAccount();
     if (restoredAcc) {
       console.log(`[ROTATOR-RESTORE] [OK] Khoi phuc tai khoan: [${restoredAcc.email}] (Paused=${this.rotationPaused})`);
+      if (this.config?.DB_FILE) {
+        try {
+          const db = getDb(this.config.DB_FILE, this.config.CONFIG_DIR || path.dirname(this.config.DB_FILE));
+          db.insertLog({
+            kind: "restore",
+            tag: "GENERAL",
+            action: "Rotator Restore",
+            accountEmail: restoredAcc.email || "",
+            details: `Restored session account ${restoredAcc.email || ""} (Paused=${this.rotationPaused})`
+          });
+        } catch (_) {}
+      }
     }
   }
 
   _getDiskSig() {
+    if (this.config?.DB_FILE) {
+      try {
+        const db = getDb(this.config.DB_FILE, this.config.CONFIG_DIR || path.dirname(this.config.DB_FILE));
+        return `db:${db.getMeta("config_rev", "0")}`;
+      } catch (_) {
+        return "db:err";
+      }
+    }
     const statPart = (filePath) => {
       if (!filePath) return "none";
       try {

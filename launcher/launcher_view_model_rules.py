@@ -263,11 +263,22 @@ class ModelRulesView(QWidget):
     def start_scan_all_accounts(self):
         if self._is_scanning:
             return
-        accounts = collect_available_accounts(self.win.data)
+        accounts = [dict(a) for a in collect_available_accounts(self.win.data)]
         self._is_scanning = True
         self.btn_scan_all.setEnabled(False)
         self.btn_scan_all.setText(tr("model_rules.scanning"))
-        threading.Thread(target=lambda: self.scan_completed.emit(fetch_all_accounts_models(accounts)), daemon=True).start()
+
+        def worker():
+            try:
+                results = fetch_all_accounts_models(accounts)
+            except Exception:
+                results = []
+            try:
+                self.scan_completed.emit(results)
+            except RuntimeError:
+                pass
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def _on_scan_finished(self, results: list):
         self._is_scanning = False

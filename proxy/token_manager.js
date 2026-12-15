@@ -1,4 +1,6 @@
 const fs = require("node:fs");
+const path = require("node:path");
+const { getDb } = require("./db");
 
 const refreshPromises = new Map();
 
@@ -16,7 +18,27 @@ function getExpiresAtEpoch(val) {
 /**
  * Ghi đè Access Token và expiresAt mới vào file accounts.json
  */
-function persistAccountToken(account, accountsFile) {
+function persistAccountToken(account, targetOrConfig) {
+  if (!account || !account.accessToken || !targetOrConfig) return;
+  const dbPath = typeof targetOrConfig === "object" ? targetOrConfig.DB_FILE : null;
+  if (dbPath) {
+    try {
+      const db = getDb(dbPath, targetOrConfig.CONFIG_DIR || path.dirname(dbPath));
+      if (db.updateAccountToken(account)) {
+        db.insertLog({
+          kind: "auth",
+          tag: "GENERAL",
+          action: "Save Token",
+          accountEmail: account.email || "",
+          details: `Saved updated token for ${account.email || ""}`
+        });
+      }
+    } catch (err) {
+      console.error(`[AUTH-PERSIST-ERR] SQLite token update failed: ${err.message}`);
+    }
+    return;
+  }
+  const accountsFile = typeof targetOrConfig === "string" ? targetOrConfig : targetOrConfig.ACCOUNTS_FILE;
   if (!account || !account.accessToken || !accountsFile || !fs.existsSync(accountsFile)) {
     return;
   }
@@ -91,7 +113,20 @@ async function refreshGoogleAccessToken(account, config) {
       account.unhealthyUntil = 0;
       console.log(`[AUTH-REFRESH] [OK] Đã tự động cấp mới Token từ Google cho: ${account.email}`);
 
-      persistAccountToken(account, config.ACCOUNTS_FILE);
+      if (config?.DB_FILE) {
+        try {
+          const db = getDb(config.DB_FILE, config.CONFIG_DIR || path.dirname(config.DB_FILE));
+          db.insertLog({
+            kind: "auth",
+            tag: "GENERAL",
+            action: "Refresh Token",
+            accountEmail: account.email || "",
+            details: `Refreshed OAuth access token for ${account.email || ""}`
+          });
+        } catch (_) {}
+      }
+
+      persistAccountToken(account, config?.DB_FILE ? config : config?.ACCOUNTS_FILE);
       return account;
     } catch (err) {
       console.error(`[AUTH-ERR] Lỗi gọi Google OAuth token: ${err.message}`);
@@ -113,7 +148,7 @@ async function checkProactiveTokenRefresh(allAccounts, config) {
   const now = Date.now();
   for (const acc of allAccounts) {
     const expiresMs = getExpiresAtEpoch(acc.expiresAt);
-    if (!acc.accessToken || expiresMs - now < 15 * 60 * 1000) {
+    if ((!acc.unhealthyUntil || acc.unhealthyUntil <= now) && (!acc.accessToken || expiresMs - now < 15 * 60 * 1000)) {
       await refreshGoogleAccessToken(acc, config);
     }
   }

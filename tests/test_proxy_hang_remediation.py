@@ -227,8 +227,8 @@ class TestProxyHangRemediation(unittest.TestCase):
         code = MOCK_CTX_HELPER + """
         const { agentPool } = require("./proxy/agent_pool");
         let nextCalled = 0, destroyedKey = null;
-        const origDestroyAgent = agentPool.destroyAgentForAccount.bind(agentPool);
-        agentPool.destroyAgentForAccount = (acc) => { destroyedKey = acc?.email || null; return origDestroyAgent(acc); };
+        const origEvictIdle = agentPool.evictIdleSockets.bind(agentPool);
+        agentPool.evictIdleSockets = (acc) => { destroyedKey = acc?.email || null; return origEvictIdle(acc); };
         https.request = () => Object.assign(new EventEmitter(), { destroyed: false, write() {}, end() {}, destroy() { this.destroyed = true; } });
         const { executeGoogleChatRequest } = require("./proxy/chat_handler");
         const clientRes = makeClientRes();

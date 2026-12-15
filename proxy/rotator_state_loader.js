@@ -1,4 +1,6 @@
 const fs = require("node:fs");
+const path = require("node:path");
+const { getDb } = require("./db");
 
 function normalizeKey(acc) {
   return String(acc?.email || acc?.name || "").trim().toLowerCase();
@@ -88,39 +90,61 @@ function sanitizeModelRules(rawRules) {
     .filter(Boolean);
 }
 
-function loadRotatorDiskState(config, prevAllAccounts = []) {
+function _readRawStateSource(config) {
+  if (config?.DB_FILE) {
+    const db = getDb(config.DB_FILE, config.CONFIG_DIR || path.dirname(config.DB_FILE), {
+      accounts: config.ACCOUNTS_FILE,
+      profiles: config.PROFILES_FILE,
+      rotator_state: config.ROTATOR_STATE_FILE
+    });
+    return {
+      rawAccounts: db.getAccounts(),
+      profiles: db.getProfilesSummary(),
+      requestsPerAccount: Math.max(1, parseInt(db.getSetting("requests_per_account", 1), 10) || 1),
+      modelRules: sanitizeModelRules(db.getSetting("model_rules", []))
+    };
+  }
   if (!config?.ACCOUNTS_FILE || !fs.existsSync(config.ACCOUNTS_FILE)) {
     return null;
   }
-
   const accData = JSON.parse(fs.readFileSync(config.ACCOUNTS_FILE, "utf8"));
   const rawAccounts = Array.isArray(accData.accounts) ? accData.accounts : [];
-
-  let enabledEmails = null;
+  let profiles = [];
   let requestsPerAccount = 1;
   let modelRules = [];
-  const orderMap = new Map();
-
   if (config.PROFILES_FILE && fs.existsSync(config.PROFILES_FILE)) {
     try {
       const cfg = JSON.parse(fs.readFileSync(config.PROFILES_FILE, "utf8"));
       requestsPerAccount = Math.max(1, parseInt(cfg.settings?.requests_per_account, 10) || 1);
       modelRules = sanitizeModelRules(cfg.settings?.model_rules);
-      (cfg.profiles || []).forEach((p, idx) => {
-        const prio = typeof p.order === "number" ? p.order : (idx + 1);
-        if (p.email) orderMap.set(p.email.toLowerCase(), prio);
-        if (p.name) orderMap.set(p.name.toLowerCase(), prio);
-        if (p.id) orderMap.set(String(p.id).toLowerCase(), prio);
-      });
-      if (Array.isArray(cfg.profiles) && cfg.profiles.length > 0) {
-        enabledEmails = new Set(
-          cfg.profiles
-            .filter((p) => p.enabled !== false)
-            .map((p) => normalizeKey(p))
-            .filter(Boolean)
-        );
-      }
+      profiles = Array.isArray(cfg.profiles) ? cfg.profiles : [];
     } catch (_) {}
+  }
+  return { rawAccounts, profiles, requestsPerAccount, modelRules };
+}
+
+function loadRotatorDiskState(config, prevAllAccounts = []) {
+  const source = _readRawStateSource(config);
+  if (!source) {
+    return null;
+  }
+  const { rawAccounts, profiles, requestsPerAccount, modelRules } = source;
+
+  let enabledEmails = null;
+  const orderMap = new Map();
+  profiles.forEach((p, idx) => {
+    const prio = typeof p.order === "number" ? p.order : (idx + 1);
+    if (p.email) orderMap.set(p.email.toLowerCase(), prio);
+    if (p.name) orderMap.set(p.name.toLowerCase(), prio);
+    if (p.id) orderMap.set(String(p.id).toLowerCase(), prio);
+  });
+  if (profiles.length > 0) {
+    enabledEmails = new Set(
+      profiles
+        .filter((p) => p.enabled !== false)
+        .map((p) => normalizeKey(p))
+        .filter(Boolean)
+    );
   }
 
   const cooldownMap = buildCooldownMap(prevAllAccounts);
